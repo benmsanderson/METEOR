@@ -492,6 +492,7 @@ class MeteorPatternScaling:
         flds,
         conc_run=False,
         return_patterns_per_mode=False,
+        nyend = 2100,
     ):  # pylint: disable=too-many-arguments, too-many-positional-arguments
         """
         Predict the combined patterns for given flds for the given emissions and concentrations
@@ -522,17 +523,19 @@ class MeteorPatternScaling:
             "conc_run": conc_run,
             "nystart": emissions_data.index[0],
             "emstart": emissions_data.index[0] + 100,
-            "nyend": 2100,
+            "nyend": int(np.min((nyend,emissions_data.index[-1]))),
             "concentrations_data": concentrations_data,
             "emissions_data": emissions_data,
         }
         sefps = scm_forcer_engine.ScmEngineForPatternScaling(cfg)
+        print(sefps.cfg.nyend)
         forcing_series = sefps.run_and_return_per_forcer_results(self.exp_list)
-
+        print(forcing_series)
+        sys.exit(4)
         predicted = self._predict_combined_experiment_from_forcer_series(
             forcing_series,
             flds,
-            cfg["nystart"],
+            cfg["nystart"] + 100,
             return_patterns_per_mode=return_patterns_per_mode,
         )
         return predicted

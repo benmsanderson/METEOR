@@ -114,7 +114,7 @@ virtual-environment: $(VENV_DIR)  ## update venv, create a new venv if it doesn'
 clean: $(VENV_DIR)
 	touch pyproject.toml
 first-venv: ## create a new virtual environment for the very first repo setup
-	$$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3.10 || python3) -m venv $(VENV_DIR)
+	$$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3.14 || python3) -m venv $(VENV_DIR)
 
 	$(VENV_DIR)/bin/pip install --upgrade pip
 	$(VENV_DIR)/bin/pip install versioneer

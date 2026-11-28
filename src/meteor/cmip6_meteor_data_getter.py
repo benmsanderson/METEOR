@@ -1237,3 +1237,5 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
         except Exception as e:  # pylint: disable=broad-exception-caught
             info["message"] = f"Error reading cached file {cache_file}: {e}"
             return False, None, info
+
+

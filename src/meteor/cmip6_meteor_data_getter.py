@@ -5,7 +5,6 @@ Module to get CMIP6 data and convert to format that can be used for METEOR
 import logging
 import os
 import pickle  # nosec B403
-import re
 from typing import Iterable
 
 import gcsfs
@@ -14,6 +13,17 @@ import pandas as pd
 import xarray as xr
 
 from .cache_handling import CacheHandler
+from .cmip_data_utils import (
+    first_year as _first_year,
+    initialise_dataframe_and_models as _initialise_dataframe_and_models,
+    make_xarray_with_correct_dims as _make_xarray_with_correct_dims,
+    monthly_dataarray_from_dataset,
+    multiply_along_axis as _multiply_along_axis,
+    sort_member_ids_numerically as _sort_member_ids_numerically,
+    stitch_experiment_dataarrays,
+    year_mean_monthly as _year_mean_monthly,
+    year_mean_monthly_xarray as _year_mean_monthly_xarray,
+)
 
 cmip6_to_meteor_exp_remapper = {
     "base": "piControl",
@@ -47,14 +57,7 @@ def sort_member_ids_numerically(member_ids: Iterable[str]) -> list[str]:
     ['r1i1p1f1', 'r2i1p1f1', 'r10i1p1f1']
     """
 
-    def extract_realization_number(member_id: str) -> int | float:
-        """Extract the realization number (r value) from member_id."""
-        match = re.match(r"r(\d+)i", member_id)
-        if match:
-            return int(match.group(1))
-        return float("inf")  # Put unparseable IDs at the end
-
-    return sorted(member_ids, key=extract_realization_number)
+    return _sort_member_ids_numerically(member_ids)
 
 
 def multiply_along_axis(array_a, array_b, axis):
@@ -80,7 +83,7 @@ def multiply_along_axis(array_a, array_b, axis):
         Array/matrix with result of multiplication, and the
         multiplication axis back where it was
     """
-    return np.swapaxes(np.swapaxes(array_a, axis, -1) * array_b, -1, axis)
+    return _multiply_along_axis(array_a, array_b, axis)
 
 
 def year_mean_monthly(monthly_data: np.ndarray) -> np.ndarray:
@@ -106,20 +109,7 @@ def year_mean_monthly(monthly_data: np.ndarray) -> np.ndarray:
         dimension will be 1/12th as long as before including only yearly mean
         values
     """
-    month_weights = np.tile(
-        (np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]) / 365.0 * 12.0),
-        monthly_data.shape[0] // 12,
-    )
-    mul_weigths = multiply_along_axis(monthly_data, month_weights, 0)
-    return np.mean(
-        mul_weigths.reshape(
-            -1,
-            12,
-            monthly_data.shape[1],
-            monthly_data.shape[2],
-        ),
-        axis=1,
-    )
+    return _year_mean_monthly(monthly_data)
 
 
 def year_mean_monthly_xarray(monthly_xarray: xr.DataArray) -> xr.DataArray:
@@ -142,18 +132,7 @@ def year_mean_monthly_xarray(monthly_xarray: xr.DataArray) -> xr.DataArray:
         fewer entries, corresponding to yearly values, this coordinate now
         also no longer has an associated coordinate as it has changed
     """
-    return xr.apply_ufunc(
-        year_mean_monthly,
-        monthly_xarray,
-        input_core_dims=[
-            ["time", "lat", "lon"],
-        ],
-        output_core_dims=[
-            ["time", "lat", "lon"],
-        ],
-        exclude_dims=set(("time",)),
-        dask="allowed",
-    )
+    return _year_mean_monthly_xarray(monthly_xarray)
 
 
 def first_year(time):
@@ -176,11 +155,7 @@ def first_year(time):
     int or None
         The first year, or None if the coordinate cannot be decoded
     """
-    try:
-        decoded = xr.decode_cf(xr.Dataset(coords={"time": time.isel(time=slice(0, 1))}))
-        return int(decoded["time"].dt.year.values[0])
-    except Exception:  # pylint: disable=broad-exception-caught
-        return None
+    return _first_year(time)
 
 
 def make_xarray_with_correct_dims(fld_names: list, fld_values: list) -> xr.Dataset:
@@ -200,10 +175,7 @@ def make_xarray_with_correct_dims(fld_names: list, fld_values: list) -> xr.Datas
     -------
     xr.Dataset
     """
-    ds = xr.Dataset(
-        data_vars={fld_names[i]: fld_values[i] for i in range(len(fld_names))}
-    )
-    return ds
+    return _make_xarray_with_correct_dims(fld_names, fld_values)
 
 
 def initialise_dataframe_and_models(
@@ -234,93 +206,12 @@ def initialise_dataframe_and_models(
         ensemble members with full data per experiment and field, and second a
         list of the models that have the full data
     """
-    mdls1 = df_all1[0][0].source_id.unique()
-    mdls1 = sorted(mdls1)
-    # Collect rows as lists, then build DataFrames at end
-    df_all_rows = []
-    if mdl_skipmbrs is None:
-        mdl_skipmbrs = {"NorESM2-LM": ["r1i1p1f1"]}
-    for i in range(len(exps)):
-        tmp = [[] for j in range(len(flds))]
-        df_all_rows.append(tmp)
-
-    mdls = []
-    missing_data_info = []  # Track which models are missing which data
-
-    for mdl in mdls1:  # pylint: disable=too-many-nested-blocks
-
-        # Test that one ensemble member has all data:
-        sufficient_data = True
-        model_missing_data = []
-        model_rows = []
-        for i, _ in enumerate(exps):
-            model_rows.append([None] * len(flds))
-
-            # find first variable for expt/model
-            for j, _ in enumerate(flds):
-                if "historical" in exps:
-                    ii = exps.index("historical")
-                    query_str = f"source_id=='{mdl}' &" f"experiment_id == 'historical'"
-                    hist_tmp = df_all1[ii][j].query(query_str)
-                    hmb = sort_member_ids_numerically(hist_tmp.member_id.unique())
-                else:
-                    hmb = []
-                tmp = df_all1[i][j].query(f"source_id=='{mdl}'")
-                mmbs = tmp.member_id.unique()
-                if len(mmbs) > 0:
-                    # Sort member IDs numerically to prefer r1 over r10, r2,
-                    # etc.
-                    mmbs_sorted = sort_member_ids_numerically(mmbs)
-                    mmb = mmbs_sorted[0]
-                    if len(hmb) > 0:
-                        if hmb[0] in mmbs:
-                            mmb = hmb[0]
-
-                    tt = df_all1[i][j].query(f"source_id=='{mdl}' & member_id=='{mmb}'")
-
-                    if len(tt) == 0:
-                        # Data query returned empty - this shouldn't happen
-                        # given mmbs check
-                        model_missing_data.append(f"{flds[j]}@{exps[i]}")
-                        sufficient_data = False
-                    model_rows[i][j] = tt.iloc[0].to_dict()
-                else:
-                    # No member data found for this field/experiment
-                    # combination
-                    mmb = -1
-                    model_rows[i][j] = None
-                    model_missing_data.append(f"{flds[j]}@{exps[i]}")
-                    sufficient_data = False
-            # add model to final list
-
-        if sufficient_data:
-            mdls.append(mdl)
-            for i in range(len(exps)):
-                for j in range(len(flds)):
-                    df_all_rows[i][j].append(model_rows[i][j])
-        else:
-            missing_data_info.append(f"{mdl}: missing {', '.join(model_missing_data)}")
-
-    # Log which models were excluded due to missing data
-    if missing_data_info:
-        logging.info(
-            "Excluded %d models due to incomplete data:\n%s",
-            len(missing_data_info),
-            # Show first 10
-            "\n".join(f"  - {info}" for info in missing_data_info),
-        )
-    # Build DataFrames from collected rows
-    df_all = []
-    for i in range(len(exps)):
-        tmp = []
-        for j in range(len(flds)):
-            if len(df_all_rows[i][j]) > 0:
-                tmp.append(pd.DataFrame(df_all_rows[i][j]))
-            else:
-                tmp.append(pd.DataFrame(columns=df_all1[0][0].columns))
-        df_all.append(tmp)
-
-    return df_all, mdls
+    return _initialise_dataframe_and_models(
+        df_all1,
+        fields=flds,
+        experiments=exps,
+        mdl_skipmbrs=mdl_skipmbrs,
+    )
 
 
 class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
@@ -833,31 +724,7 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
         if ds is None:
             return None
 
-        # Extract the variable and standardize dimension names
-        var_monthly = ds[fld]
-
-        # Standardize dimension names for compatibility
-        # Some models use 'latitude'/'longitude', others use 'lat'/'lon'
-        dim_mapping = {}
-        if "latitude" in var_monthly.dims:
-            dim_mapping["latitude"] = "lat"
-        if "longitude" in var_monthly.dims:
-            dim_mapping["longitude"] = "lon"
-
-        if dim_mapping:
-            var_monthly = var_monthly.rename(dim_mapping)
-
-        # Record when the data starts before the time axis becomes a month
-        # count: _load_transform_reference reads it to find its window, which
-        # it cannot reliably infer from the length (runs ending in 2099 or
-        # extending past 2100 would put it out by a year or more).
-        start_year = first_year(ds.time)
-        var_monthly = var_monthly.assign_coords(
-            {"time": np.arange(len(ds.time.values))}
-        ).rename({"time": "month"})
-        var_monthly = var_monthly.expand_dims(dim={"ens": np.array([1])})
-        if start_year is not None:
-            var_monthly.attrs["start_year"] = start_year
+        var_monthly = monthly_dataarray_from_dataset(ds, fld)
 
         # Save to cache if caching is enabled
         if self.enable_cache:
@@ -990,67 +857,20 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
 
         # Original logic - TODO: Add support for cutting forward.
         fld_values = []
-        time_dim = "month" if monthly else "year"
-
+        loader = (
+            self.get_single_var_mod_data_monthly
+            if monthly
+            else self.get_single_var_mod_data_yearmean
+        )
         for fld in self.flds:
-            value = None
-            for exp in exps:
-                if value is None:
-                    if monthly:
-                        value = self.get_single_var_mod_data_monthly(exp, fld, model)
-                    else:
-                        value = self.get_single_var_mod_data_yearmean(exp, fld, model)
-                else:
-                    if monthly:
-                        next_dataset = self.get_single_var_mod_data_monthly(
-                            exp, fld, model
-                        )
-                    else:
-                        next_dataset = self.get_single_var_mod_data_yearmean(
-                            exp, fld, model
-                        )
-
-                    if overlap is not None:
-                        if exp in overlap:
-                            if overlap[exp] == "Full-back":
-                                cut = len(next_dataset[time_dim].values)
-                                # Hacky fix for if ssp experiments run
-                                if (
-                                    exp.startswith("ssp")
-                                    and cut
-                                    > (
-                                        2400 if monthly else 200
-                                    )  # 200 years * 12 months
-                                    and len(value[time_dim].values)
-                                    <= (
-                                        4224 if monthly else 352
-                                    )  # 352 years * 12 months
-                                ):
-                                    cut = cut - (
-                                        2400 if monthly else 200
-                                    )  # 200 years * 12 months
-                            else:
-                                cut = overlap[exp] * (
-                                    12 if monthly else 1
-                                )  # Convert years to months if needed
-                            value = value.sel(
-                                **{
-                                    time_dim: slice(
-                                        0, len(value[time_dim].values) - cut - 1
-                                    )
-                                }
-                            )
-                    start_time = value[time_dim].values[-1] + 1
-
-                    end_time_plus = start_time + next_dataset.sizes[time_dim]
-                    next_dataset = next_dataset.assign_coords(
-                        {time_dim: np.arange(start_time, end_time_plus)}
-                    )
-                    value = xr.concat(
-                        [value, next_dataset],
-                        dim=time_dim,
-                    )
-            fld_values.append(value)
+            fld_values.append(
+                stitch_experiment_dataarrays(
+                    exps,
+                    [loader(exp, fld, model) for exp in exps],
+                    overlap=overlap,
+                    monthly=monthly,
+                )
+            )
 
         result = make_xarray_with_correct_dims(self.flds, fld_values)
 

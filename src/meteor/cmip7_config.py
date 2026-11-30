@@ -41,6 +41,9 @@ class Cmip7Variable:
         }
 
 
+# Match ensemble identity by r/i/p, but retain f and require it to stay
+# consistent within a scenario family. Different families may use different f
+# indices; dropping f entirely could mix distinct forcing realizations.
 CMIP7_SCENARIO_FAMILIES = {
     "concentration": Cmip7ScenarioFamily(
         control="piControl",

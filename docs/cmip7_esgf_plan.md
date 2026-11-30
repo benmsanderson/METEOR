@@ -10,6 +10,15 @@ The implementation will live in a separate
 [`intake-esgf`](https://intake-esgf.readthedocs.io/) to search for, download,
 and open CMIP7 datasets.
 
+## Future consideration: CMIP6 retrieval
+
+The CMIP7 implementation will not change the existing CMIP6/GCS path. As a
+separate follow-up, evaluate whether `intake-esgf` could also retrieve CMIP6
+data, either as an alternative backend or as a replacement for the current
+Google Cloud Zarr catalog. Compare dataset and member availability, variable
+and experiment coverage, time/calendar handling, authentication, performance,
+and cache behavior before deciding whether to implement or migrate anything.
+
 ## Terminology and API choices
 
 ### What "mandatory" means for `intake-esgf`
@@ -122,12 +131,44 @@ The CMIP7 root `variable_id` remains `tas` or `pr`, but CMIP7 additionally
 requires the branding suffix to distinguish the intended temporal/spatial
 sampling. The opened netCDF `out_name` remains `tas` or `pr` for these branded
 variables, while the output name is separately configurable for later
-mappings.
+mappings. For `tas`, use `tavg-h2m-hxy-u`; do not substitute
+`tmaxavg-h2m-hxy-u`, which identifies the maximum-temperature product (`tasmax`)
+rather than mean near-surface air temperature (`tas`).
 
 The initial implementation will support the variables already handled by
 METEOR, first `tas` and `pr`. Supporting additional variables belongs in
 follow-up work after each variable's units, transforms, and metadata
 requirements are reviewed.
+
+### Initial live catalog spot-check (2026-11-30)
+
+Metadata-only searches through `ESGFCatalog.search()` confirmed that the
+planned `tas` and `pr` facets return CMIP7 monthly historical records. The
+results used `activity_id=CMIP`, `grid_label=g110`, and `variant_label` for
+member identity; no `member_id` column was present. A historical search
+returned 84 catalog records for each variable.
+
+For representative `source_id=UKESM1-3-LL` results, both variables were
+available for the experiments in both scenario families. The emissions-driven
+family had a common member, `r1i1p1f1`, across `esm-piControl`,
+`abrupt-4xCO2`, `esm-hist`, and `esm-scen7-h`. The concentration-driven family
+had no exact full `variant_label` in common across `piControl`,
+`abrupt-4xCO2`, `historical`, and `scen7-h`. It did have a shared `r1i1p1`
+realization/initialization/physics identity, with `f2` for `historical` and
+`f1` for the other required experiments. Under the matching rule below, this
+model is complete for the emissions-driven family but not the
+concentration-driven family.
+
+These checks inspect catalog metadata only; opening a dataset to confirm the
+result variable name and time/calendar details remains part of retrieval
+validation.
+
+Member matching uses `r/i/p` as the ensemble identity while preserving the
+forcing index. Require one consistent `f` across every required experiment in
+the selected scenario family; the concentration and emissions families may
+use different `f` values. Do not drop `f` during matching, because that could
+mix distinct forcing realizations. Keep the original full `variant_label` in
+diagnostics and errors.
 
 ## Proposed module responsibilities
 
@@ -323,6 +364,8 @@ focused tests before work on the next phase begins.
 - Cover one and multiple models.
 - Cover `variant_label`, legacy `member_id`, and malformed/missing member
   metadata.
+- Test matching by `r/i/p`, consistent `f` within each scenario family, and
+  different `f` values across the two families.
 - Ensure an unavailable experiment, variable, or complete member raises an
   informative error.
 - Test deterministic selection of `r1` rather than lexicographic `r10`.
@@ -567,3 +610,5 @@ Resolved decisions:
 - Initial variable/branding mappings:
   `tas` -> `tavg-h2m-hxy-u`;
   `pr` -> `tavg-u-hxy-u`, both at monthly frequency.
+- Member pairing uses `r/i/p` identity and requires a consistent `f` within
+  each scenario family, while allowing different `f` values between families.

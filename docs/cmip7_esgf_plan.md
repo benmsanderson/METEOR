@@ -148,6 +148,11 @@ results used `activity_id=CMIP`, `grid_label=g110`, and `variant_label` for
 member identity; no `member_id` column was present. A historical search
 returned 84 catalog records for each variable.
 
+The live query also confirmed that scenario experiments `scen7-h` and
+`esm-scen7-h` are indexed under `activity_id=ScenarioMIP`, while the control,
+historical, and `abrupt-4xCO2` experiments are under `CMIP`. Discovery must not
+force a single `activity_id` across the full training experiment list.
+
 For representative `source_id=UKESM1-3-LL` results, both variables were
 available for the experiments in both scenario families. The emissions-driven
 family had a common member, `r1i1p1f1`, across `esm-piControl`,
@@ -366,6 +371,8 @@ focused tests before work on the next phase begins.
   metadata.
 - Test matching by `r/i/p`, consistent `f` within each scenario family, and
   different `f` values across the two families.
+- Test that selected records share a `grid_label` across requested variables
+  and experiments when that facet is present.
 - Ensure an unavailable experiment, variable, or complete member raises an
   informative error.
 - Test deterministic selection of `r1` rather than lexicographic `r10`.
@@ -377,6 +384,18 @@ focused tests before work on the next phase begins.
 - A model is available only when all required datasets exist.
 - The emitted error identifies the project, model, variable, and experiment
   combination that could not be satisfied.
+
+**Implementation checkpoint (2026-11-30)**
+
+- Added `Cmip7MeteorDataGetter` with lazy `intake-esgf` loading, configurable
+  search facets, model filtering, normalized member labels, and complete-member
+  selection using the family-specific forcing-index rule and a shared grid.
+- Added mocked unit coverage for search facets, both scenario families,
+  incomplete `f` combinations, numeric member ordering, legacy `member_id`,
+  multiple models, malformed labels, and the missing-extra error.
+- Dataset opening and METEOR data normalization remain Phase 4; interface
+  dispatch remains Phase 7.
+- The regular test suite and formatting/lint checks pass.
 
 ### Phase 4: Implement ESGF retrieval and METEOR normalization
 
@@ -411,6 +430,17 @@ focused tests before work on the next phase begins.
 - Variable and coordinate normalization is deterministic and tested.
 - Retrieval errors do not appear as empty or partial training data.
 
+**Implementation checkpoint (2026-11-30)**
+
+- Added `get_single_var_mod_data()`, `get_single_var_mod_data_monthly()`, and
+  `get_single_var_mod_data_yearmean()` using a cloned, one-row ESGF catalog.
+- Dataset opening disables cell-measure searches, forces undecoded time, and
+  forwards streaming and xarray open options. Variables, spatial dimensions,
+  `start_year`, and the 150-year family control limit are normalized.
+- Added mocked tests for selected-row opening, option forwarding, output
+  variable renaming, monthly/yearly shapes, control truncation, and missing
+  variables. The regular test suite and formatting/lint checks pass.
+
 ### Phase 5: Build CMIP7 training datasets
 
 **Implementation**
@@ -442,6 +472,16 @@ focused tests before work on the next phase begins.
   `esm-scen7-h`.
 - The control experiment is correctly paired in all downstream uses.
 
+**Implementation checkpoint (2026-11-30)**
+
+- Added logical `base` and `co2x4` mapping, family-restricted composite
+  assembly, and `prepare_pattern_scaling_training_data()`.
+- The scenario composite is returned under the selected future experiment
+  key; `sulxanom` references that same transient composite.
+- Added mocked tests for both control mappings, monthly/yearly continuity,
+  expected training keys, and mixed-family rejection. The regular test suite
+  and formatting/lint checks pass.
+
 ### Phase 6: Add isolated processed and trained-model caches
 
 **Implementation**
@@ -466,6 +506,18 @@ focused tests before work on the next phase begins.
 - A user can retain CMIP6 and CMIP7 caches for the same model/variable.
 - A cache hit does not trigger another intake-esgf dataset load.
 - Corrupt or wrong-project cache entries are removed or reported explicitly.
+
+**Implementation checkpoint (2026-11-30)**
+
+- Added `cmip7` processed-data cache keys and load/save methods, including the
+  scenario family in each key. The getter caches raw, monthly, and yearly data.
+- ESGF local downloads use `<cache-root>/cmip7/esgf` by default, with an
+  explicit `esgf_cache_dir` override.
+- Pattern-scaling and noise-model path helpers accept a project namespace;
+  their default CMIP6 filenames remain unchanged.
+- Added mocked cache round-trip, hit, subtree isolation, and project-path tests.
+  The regular test suite and formatting/lint checks pass. Passing the project
+  through `MeteorInterface` was completed in Phase 7.
 
 ### Phase 7: Integrate project selection with `MeteorInterface`
 
@@ -494,6 +546,19 @@ focused tests before work on the next phase begins.
 - Training and generation consume the same internal structures for both
   projects.
 
+**Implementation checkpoint (2026-11-30)**
+
+- `MeteorInterface` accepts `project="CMIP7"` and `scenario_family`, defaults
+  to CMIP6, rejects unknown projects, and forwards CMIP7 search/open options.
+- Pattern/noise training and absolute-reference lookups use the selected
+  project's historical, future, and control experiments. SSP forcing inputs
+  remain the generation trajectories.
+- Pattern/noise model cache names include the project. CMIP6 getter options
+  that conflict with CMIP7 family/configuration are rejected explicitly.
+- Added mocked interface tests for default/selected getter dispatch, family
+  experiment routing, cache naming, and invalid configuration. Run these
+  before treating Phase 7 as complete.
+
 ### Phase 8: Dependency, documentation, and release validation
 
 **Implementation**
@@ -516,6 +581,16 @@ focused tests before work on the next phase begins.
 - A CMIP6-only installation still imports and runs without `intake-esgf`.
 - A CMIP7 installation includes all required runtime packages.
 - The documented example matches the implemented API.
+
+**Implementation checkpoint (2026-11-30)**
+
+- The optional `cmip7` extra, missing-dependency message, and README install/
+  usage examples for both scenario families are in place.
+- Registered a `network` pytest marker and added a one-year-window ESGF smoke
+  test gated by `METEOR_RUN_ESGF_SMOKE=1`; normal test runs skip it.
+- The regular test suite and formatting/lint checks pass.
+- The explicitly enabled one-year ESGF smoke test passed, including live
+  discovery and xarray opening of the selected monthly `tas` data.
 
 ## Test layers and coverage
 
@@ -600,7 +675,7 @@ API.
 
 1. Which variables beyond `tas` and `pr`, if any, belong in the first version?
 2. Should users be allowed to provide a fixed member ID, or should the first
-   complete member always be selected automatically initially?
+  complete member always be selected automatically initially?
 
 Resolved decisions:
 
@@ -612,3 +687,7 @@ Resolved decisions:
   `pr` -> `tavg-u-hxy-u`, both at monthly frequency.
 - Member pairing uses `r/i/p` identity and requires a consistent `f` within
   each scenario family, while allowing different `f` values between families.
+- Initial member selection is automatic: choose the first numerically ordered
+  complete member. A fixed-member override is deferred.
+- Initial supported variables are limited to `tas` and `pr`; additional
+  variables are deferred pending mapping, unit, transform, and metadata review.

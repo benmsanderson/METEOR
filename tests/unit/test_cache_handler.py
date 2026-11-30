@@ -77,6 +77,12 @@ def test_cache_handler_setup(tmp_path):
         sub_cache_path = cache_dir / sub_cache
         assert sub_cache_path.exists()
 
+    handler_cmip7 = cache_handling.CacheHandler(
+        cache_dir=str(cache_dir), purpose="cmip7"
+    )
+    assert "cmip7" in handler_cmip7.sub_caches
+    assert (cache_dir / "cmip7").exists()
+
     shutil.rmtree(cache_dir)  # Clean up for next test
     handler_not_working = cache_handling.CacheHandler(cache_dir=expected_sub_caches)
     assert not handler_not_working.cache_functioning
@@ -303,6 +309,68 @@ def test_artifact_paths_mirror_pickle_names(tmp_path):
     )
     assert pattern_pickle.endswith(".pkl")
     assert pattern_artifact == pattern_pickle[: -len(".pkl")] + ".nc"
+
+
+def test_cmip7_processed_cache_is_separate_and_roundtrips(tmp_path):
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="general")
+    data = xr.DataArray(
+        [1.0, 2.0],
+        dims=["month"],
+        coords={"month": [0, 1]},
+        name="tas",
+        attrs={"start_year": 1850},
+    )
+
+    handler.save_cmip7_to_cache(
+        data,
+        "get_single_var_mod_data_monthly",
+        "emissions",
+        "esm-hist",
+        "tas",
+        "UKESM1-3-LL",
+    )
+    cmip7_key = cache_handling._generate_cmip7_cache_key(
+        "get_single_var_mod_data_monthly",
+        "emissions",
+        "esm-hist",
+        "tas",
+        "UKESM1-3-LL",
+    )
+    cache_path = tmp_path / "cmip7" / f"{cmip7_key}.nc"
+
+    assert cache_path.exists()
+    assert not (tmp_path / "cmip6" / f"{cmip7_key}.nc").exists()
+    loaded = handler.load_cmip7_cached_data(
+        "get_single_var_mod_data_monthly",
+        "emissions",
+        "esm-hist",
+        "tas",
+        "UKESM1-3-LL",
+        expected_type="DataArray",
+    )
+    xr.testing.assert_equal(loaded, data)
+
+
+def test_trained_model_cache_paths_include_project(tmp_path):
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+
+    cmip6_pattern = handler.get_pattern_scaling_cache_path(
+        "UKESM1-3-LL", variable="tas"
+    )
+    cmip7_pattern = handler.get_pattern_scaling_cache_path(
+        "UKESM1-3-LL", variable="tas", project="cmip7"
+    )
+    cmip6_noise = handler.get_noise_model_cache_path("UKESM1-3-LL", "tas")
+    cmip7_noise = handler.get_noise_model_cache_path(
+        "UKESM1-3-LL", "tas", project="cmip7"
+    )
+
+    assert cmip6_pattern != cmip7_pattern
+    assert "cmip6-" in cmip6_pattern
+    assert "cmip7-" in cmip7_pattern
+    assert cmip6_noise != cmip7_noise
+    assert cmip6_noise.endswith("UKESM1-3-LL_tas_noise_model.pkl")
+    assert "cmip7-" in cmip7_noise
 
 
 def test_resolve_cached_model_path_prefers_artifact(tmp_path):

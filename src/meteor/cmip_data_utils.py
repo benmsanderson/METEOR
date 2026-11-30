@@ -94,9 +94,14 @@ def monthly_dataarray_from_dataset(dataset: xr.Dataset, field: str) -> xr.DataAr
 def yearly_dataarray_from_monthly(monthly: xr.DataArray) -> xr.DataArray:
     """Convert METEOR monthly data to yearly means, trimming partial years."""
     n_years = monthly.sizes["month"] // 12
+    monthly_attrs = monthly.attrs.copy()
     complete_months = monthly.isel(month=slice(0, n_years * 12))
     yearly = complete_months.coarsen(month=12, boundary="trim").mean()
-    return yearly.assign_coords({"month": np.arange(n_years)}).rename({"month": "year"})
+    yearly = yearly.assign_coords({"month": np.arange(n_years)}).rename(
+        {"month": "year"}
+    )
+    yearly.attrs.update(monthly_attrs)
+    return yearly
 
 
 def stitch_experiment_dataarrays(

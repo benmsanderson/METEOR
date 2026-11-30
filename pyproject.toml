@@ -120,5 +120,10 @@ skip = [
 [tool.black]
 target-version = ["py312"]
 
+[tool.pytest.ini_options]
+markers = [
+    "network: requires live access to external data services",
+]
+
 # ... other project metadata fields as listed in:
 #     https://packaging.python.org/en/latest/guides/writing-pyproject-toml/

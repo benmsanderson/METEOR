@@ -130,6 +130,5 @@ def test_complete_member_selection_supports_an_esm_historical_preference():
 
     assert models == ["ESM"]
     assert {
-        selected[experiment_index][0].iloc[0].member_id
-        for experiment_index in range(3)
+        selected[experiment_index][0].iloc[0].member_id for experiment_index in range(3)
     } == {"r1i1p1f1"}

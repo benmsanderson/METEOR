@@ -58,9 +58,7 @@ def test_default_scenario_family_is_verified_and_complete():
         ("pr", "pr", "tavg-u-hxy-u"),
     ],
 )
-def test_cmip7_variable_search_facets(
-    meteor_name, variable_id, branding_suffix
-):
+def test_cmip7_variable_search_facets(meteor_name, variable_id, branding_suffix):
     variable = get_cmip7_variable(meteor_name)
 
     assert variable.search_facets == {

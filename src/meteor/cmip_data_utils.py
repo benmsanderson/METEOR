@@ -27,9 +27,7 @@ def multiply_along_axis(array_a, array_b, axis):
 def year_mean_monthly(monthly_data: np.ndarray) -> np.ndarray:
     """Calculate month-weighted yearly means from complete-year data."""
     month_weights = np.tile(
-        np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
-        / 365.0
-        * 12.0,
+        np.array([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]) / 365.0 * 12.0,
         monthly_data.shape[0] // 12,
     )
     weighted = multiply_along_axis(monthly_data, month_weights, 0)
@@ -54,9 +52,7 @@ def year_mean_monthly_xarray(monthly_xarray: xr.DataArray) -> xr.DataArray:
 def first_year(time: xr.DataArray) -> int | None:
     """Return the calendar year of an undecoded CF time coordinate."""
     try:
-        decoded = xr.decode_cf(
-            xr.Dataset(coords={"time": time.isel(time=slice(0, 1))})
-        )
+        decoded = xr.decode_cf(xr.Dataset(coords={"time": time.isel(time=slice(0, 1))}))
         return int(decoded["time"].dt.year.values[0])
     except Exception:  # pylint: disable=broad-exception-caught
         return None
@@ -89,12 +85,18 @@ def monthly_dataarray_from_dataset(dataset: xr.Dataset, field: str) -> xr.DataAr
     monthly = normalise_spatial_dimensions(dataset[field])
     start_year_value = first_year(dataset["time"])
     monthly = monthly.assign_coords({"time": np.arange(dataset.sizes["time"])})
-    monthly = monthly.rename({"time": "month"}).expand_dims(
-        dim={"ens": np.array([1])}
-    )
+    monthly = monthly.rename({"time": "month"}).expand_dims(dim={"ens": np.array([1])})
     if start_year_value is not None:
         monthly.attrs["start_year"] = start_year_value
     return monthly
+
+
+def yearly_dataarray_from_monthly(monthly: xr.DataArray) -> xr.DataArray:
+    """Convert METEOR monthly data to yearly means, trimming partial years."""
+    n_years = monthly.sizes["month"] // 12
+    complete_months = monthly.isel(month=slice(0, n_years * 12))
+    yearly = complete_months.coarsen(month=12, boundary="trim").mean()
+    return yearly.assign_coords({"month": np.arange(n_years)}).rename({"month": "year"})
 
 
 def stitch_experiment_dataarrays(
@@ -102,6 +104,7 @@ def stitch_experiment_dataarrays(
     dataarrays: Sequence[xr.DataArray],
     overlap: dict | None = None,
     monthly: bool = False,
+    long_future_prefix: str | None = None,
 ) -> xr.DataArray:
     """Stitch one variable's experiment arrays onto a contiguous time axis."""
     if len(experiment_names) != len(dataarrays):
@@ -117,16 +120,15 @@ def stitch_experiment_dataarrays(
             if overlap_value == "Full-back":
                 cut = next_data.sizes[time_dim]
                 if (
-                    experiment.startswith("ssp")
+                    long_future_prefix is not None
+                    and experiment.startswith(long_future_prefix)
                     and cut > (2400 if monthly else 200)
                     and value.sizes[time_dim] <= (4224 if monthly else 352)
                 ):
                     cut -= 2400 if monthly else 200
             else:
                 cut = overlap_value * (12 if monthly else 1)
-            value = value.isel(
-                **{time_dim: slice(0, value.sizes[time_dim] - cut)}
-            )
+            value = value.isel(**{time_dim: slice(0, value.sizes[time_dim] - cut)})
 
         start_time = value[time_dim].values[-1] + 1
         next_data = next_data.assign_coords(
@@ -148,10 +150,7 @@ def initialise_dataframe_and_models(
     models = sorted(df_all1[0][0].source_id.unique())
     if mdl_skipmbrs is None:
         mdl_skipmbrs = {"NorESM2-LM": ["r1i1p1f1"]}
-    selected_rows = [
-        [[] for _ in fields]
-        for _ in experiments
-    ]
+    selected_rows = [[[] for _ in fields] for _ in experiments]
     complete_models = []
     missing_data_info = []
 
@@ -159,8 +158,8 @@ def initialise_dataframe_and_models(
         sufficient_data = True
         missing = []
         model_rows = [[None] * len(fields) for _ in experiments]
-        for experiment_index, _ in enumerate(experiments):
-            for field_index, _ in enumerate(fields):
+        for experiment_index, experiment in enumerate(experiments):
+            for field_index, field in enumerate(fields):
                 historical_members = []
                 if historical_experiment in experiments:
                     historical_index = experiments.index(historical_experiment)
@@ -182,18 +181,14 @@ def initialise_dataframe_and_models(
                         member = historical_members[0]
                     selected = matches.loc[matches.member_id == member]
                     if selected.empty:
-                        missing.append(
-                            f"{fields[field_index]}@{experiments[experiment_index]}"
-                        )
+                        missing.append(f"{field}@{experiment}")
                         sufficient_data = False
                     else:
-                        model_rows[experiment_index][field_index] = (
-                            selected.iloc[0].to_dict()
-                        )
+                        model_rows[experiment_index][field_index] = selected.iloc[
+                            0
+                        ].to_dict()
                 else:
-                    missing.append(
-                        f"{fields[field_index]}@{experiments[experiment_index]}"
-                    )
+                    missing.append(f"{field}@{experiment}")
                     sufficient_data = False
 
         if sufficient_data:

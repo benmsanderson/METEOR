@@ -13,17 +13,20 @@ import pandas as pd
 import xarray as xr
 
 from .cache_handling import CacheHandler
+from .cmip_data_utils import first_year as _first_year
 from .cmip_data_utils import (
-    first_year as _first_year,
     initialise_dataframe_and_models as _initialise_dataframe_and_models,
-    make_xarray_with_correct_dims as _make_xarray_with_correct_dims,
-    monthly_dataarray_from_dataset,
-    multiply_along_axis as _multiply_along_axis,
-    sort_member_ids_numerically as _sort_member_ids_numerically,
-    stitch_experiment_dataarrays,
-    year_mean_monthly as _year_mean_monthly,
-    year_mean_monthly_xarray as _year_mean_monthly_xarray,
 )
+from .cmip_data_utils import (
+    make_xarray_with_correct_dims as _make_xarray_with_correct_dims,
+)
+from .cmip_data_utils import monthly_dataarray_from_dataset
+from .cmip_data_utils import multiply_along_axis as _multiply_along_axis
+from .cmip_data_utils import sort_member_ids_numerically as _sort_member_ids_numerically
+from .cmip_data_utils import stitch_experiment_dataarrays
+from .cmip_data_utils import year_mean_monthly as _year_mean_monthly
+from .cmip_data_utils import year_mean_monthly_xarray as _year_mean_monthly_xarray
+from .cmip_data_utils import yearly_dataarray_from_monthly
 
 cmip6_to_meteor_exp_remapper = {
     "base": "piControl",
@@ -56,7 +59,6 @@ def sort_member_ids_numerically(member_ids: Iterable[str]) -> list[str]:
     >>> sort_member_ids_numerically(['r10i1p1f1', 'r1i1p1f1', 'r2i1p1f1'])
     ['r1i1p1f1', 'r2i1p1f1', 'r10i1p1f1']
     """
-
     return _sort_member_ids_numerically(member_ids)
 
 
@@ -654,17 +656,7 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
         if var_monthly is None:
             return None
 
-        # Convert monthly to yearly mean
-        # var_monthly has dimensions (ens, month, lat, lon)
-        # We need to reshape to compute yearly means
-        n_years = var_monthly.sizes["month"] // 12
-        var_monthly_subset = var_monthly.isel(month=slice(0, n_years * 12))
-
-        # Reshape and compute yearly mean
-        var_yearly = var_monthly_subset.coarsen(month=12, boundary="trim").mean()
-        var_yearly = var_yearly.assign_coords({"month": np.arange(n_years)}).rename(
-            {"month": "year"}
-        )
+        var_yearly = yearly_dataarray_from_monthly(var_monthly)
 
         # Cache the yearly data to avoid recomputing
         if self.enable_cache:
@@ -869,6 +861,7 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
                     [loader(exp, fld, model) for exp in exps],
                     overlap=overlap,
                     monthly=monthly,
+                    long_future_prefix="ssp",
                 )
             )
 
@@ -1057,5 +1050,3 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
         except Exception as e:  # pylint: disable=broad-exception-caught
             info["message"] = f"Error reading cached file {cache_file}: {e}"
             return False, None, info
-
-

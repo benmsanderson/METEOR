@@ -311,12 +311,16 @@ class Cmip7MeteorDataGetter:
                     )
                     if common_identities:
                         identity = min(common_identities)
-                        labels = [
-                            f"{field}@{experiment}="
-                            f"{','.join(sorted(label for member, label in members.items()
-                                                if member[0][:3] == identity))}"
-                            for (experiment, field), members in member_rows.items()
-                        ]
+                        labels = []
+                        for (experiment, field), members in member_rows.items():
+                            matching_labels = sorted(
+                                label
+                                for member, label in members.items()
+                                if member[0][:3] == identity
+                            )
+                            labels.append(
+                                f"{field}@{experiment}={','.join(matching_labels)}"
+                            )
                         shared_f = set.intersection(
                             *[
                                 {

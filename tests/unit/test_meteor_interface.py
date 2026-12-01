@@ -745,6 +745,193 @@ def test_interface_with_tabids_in_data_getter_kwargs():
     assert call_kwargs["tabids"] is not None
 
 
+def test_interface_defaults_to_cmip6_getter():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+    ):
+        interface = MeteorInterface(
+            model="TestModel",
+            variables=["tas"],
+            cache_dir="/tmp",
+        )
+
+    assert interface.project == "CMIP6"
+    cmip6_getter.assert_called_once()
+    cmip7_getter.assert_not_called()
+
+
+def test_interface_dispatches_cmip7_options_to_cmip7_getter():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+    ):
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["pr"],
+            cache_dir="/tmp",
+            data_getter_kwargs={
+                "project": "CMIP7",
+                "scenario_family": "emissions",
+                "search_options": {"grid_label": "g110"},
+                "dataset_open_options": {"chunks": {"time": 12}},
+                "prefer_streaming": True,
+            },
+        )
+
+    assert interface.project == "CMIP7"
+    cmip6_getter.assert_not_called()
+    kwargs = cmip7_getter.call_args.kwargs
+    assert kwargs["models"] == ["UKESM1-3-LL"]
+    assert kwargs["flds"] == ["pr", "tas"]
+    assert kwargs["scenario_family"] == "emissions"
+    assert kwargs["search_options"] == {"grid_label": "g110"}
+    assert kwargs["dataset_open_options"] == {"chunks": {"time": 12}}
+    assert kwargs["prefer_streaming"] is True
+    assert kwargs["enable_cache"] is True
+    assert interface._control_experiment == "esm-piControl"
+    assert interface._historical_experiment == "esm-hist"
+    assert interface._future_experiment == "esm-scen7-h"
+
+
+def test_interface_rejects_unknown_project_before_getter_creation():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+        pytest.raises(ValueError, match="Unsupported CMIP project"),
+    ):
+        MeteorInterface(
+            model="TestModel",
+            variables=["tas"],
+            data_getter_kwargs={"project": "CMIP8"},
+        )
+
+    cmip6_getter.assert_not_called()
+    cmip7_getter.assert_not_called()
+
+
+def test_interface_rejects_cmip6_only_getter_options_for_cmip7():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+        pytest.raises(ValueError, match="unsupported options: tabids"),
+    ):
+        MeteorInterface(
+            model="TestModel",
+            variables=["tas"],
+            data_getter_kwargs={"project": "CMIP7", "tabids": "Amon"},
+        )
+
+    cmip6_getter.assert_not_called()
+    cmip7_getter.assert_not_called()
+
+
+def test_interface_uses_project_specific_training_experiments():
+    with patch("meteor.meteor_interface.Cmip7MeteorDataGetter"):
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["tas"],
+            cache_dir="/tmp",
+            data_getter_kwargs={
+                "project": "CMIP7",
+                "scenario_family": "emissions",
+            },
+        )
+
+    interface._training_config["tas"] = {"training_scenario": "ssp585"}
+
+    assert interface._training_data_experiments("tas") == [
+        "esm-hist",
+        "esm-scen7-h",
+    ]
+    assert interface._control_experiment == "esm-piControl"
+
+
+def test_interface_pattern_scaling_uses_cmip7_cache_namespace():
+    with patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as getter_class:
+        getter = MagicMock()
+        getter.validate_pattern_scaling_cache.return_value = (
+            False,
+            None,
+            {"message": "cache miss"},
+        )
+        getter.prepare_pattern_scaling_training_data.return_value = {
+            "base": xr.Dataset(),
+            "co2x4": xr.Dataset(),
+            "scen7-h": xr.Dataset(),
+            "sulxanom": xr.Dataset(),
+        }
+        getter_class.return_value = getter
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["tas"],
+            cache_dir="/tmp",
+            data_getter_kwargs={"project": "CMIP7"},
+        )
+
+    with (
+        patch("meteor.meteor_interface.MeteorPatternScaling") as pattern_scaling,
+        patch("meteor.meteor_interface.load_ssp_config", return_value={}),
+    ):
+        interface._train_pattern_scaling(
+            "tas", {"n_modes_pattern": 3, "training_scenario": "ssp245"}, verbose=False
+        )
+
+    cache_path = getter.validate_pattern_scaling_cache.call_args.args[0]
+    assert "cmip7-UKESM1-3-LL" in cache_path
+    assert pattern_scaling.call_args.args[0] == "cmip7-UKESM1-3-LL-aer-tas"
+
+
+def test_interface_noise_training_uses_cmip7_experiments_and_control():
+    with patch("meteor.meteor_interface.Cmip7MeteorDataGetter"):
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["tas"],
+            cache_dir="/tmp",
+            data_getter_kwargs={
+                "project": "CMIP7",
+                "scenario_family": "emissions",
+            },
+        )
+
+    pattern_model = MagicMock()
+    pattern_model.predict_from_combined_experiment.return_value = {
+        "tas": xr.DataArray([1.0], dims=["year"])
+    }
+    pattern_model.to_monthly.return_value = xr.DataArray(np.ones(1201), dims=["month"])
+    interface.pattern_models["tas"] = pattern_model
+
+    with (
+        patch(
+            "meteor.meteor_interface.load_emissions_concentrations_from_name",
+            return_value=({}, {}),
+        ),
+        patch(
+            "meteor.meteor_interface.global_mean",
+            return_value=xr.DataArray(np.ones(1201), dims=["month"]),
+        ),
+        patch("meteor.meteor_interface.train_noise_model_from_cmip6") as train_noise,
+    ):
+        interface._train_noise_model(
+            "tas",
+            {
+                "n_modes_noise": 2,
+                "lag_order": 1,
+                "use_exog": "none",
+                "weight_eofs": True,
+                "training_scenario": "ssp245",
+            },
+            verbose=False,
+        )
+
+    assert train_noise.call_args.kwargs["experiments"] == [
+        "esm-hist",
+        "esm-scen7-h",
+    ]
+    assert train_noise.call_args.kwargs["baseline_experiment"] == "esm-piControl"
+    assert train_noise.call_args.kwargs["cache_filename_prefix"] == "cmip7-"
+
+
 def test_train_with_custom_training_scenario(interface_factory):
     """train() with a non-default training_scenario stores it in _training_config."""
     interface, _ = interface_factory(model="TestModel", variables=("tas",))

@@ -19,6 +19,10 @@ The changes listed in this file are categorised as follows:
 
 ### Added
 
+- **CMIP7 training data access via ESGF** using ``Cmip7MeteorDataGetter`` and the optional ``cmip7`` extra (``intake-esgf``).
+    - Select ``project="CMIP7"`` in ``MeteorInterface`` data getter options; CMIP6 remains the default.
+    - Support concentration-driven and emissions-driven scenario families for monthly ``tas`` and ``pr``, selecting a consistent member and grid across training experiments.
+    - Keep CMIP7 processed data and trained model caches separate from CMIP6 caches.
 - **GGCMI Phase 2 crop yield impacts** in ``src/meteor/impacts/ggcm/`` for emulating global gridded crop model yield responses (Franke et al., 2020)
     - 34-term third-order polynomial emulator over CO₂, temperature, precipitation, and nitrogen inputs (``coefficients.py``)
     - ``GgcmDownloader`` that fetches coefficient tensors on demand from Zenodo record 3592453 and caches them (``downloader.py``)

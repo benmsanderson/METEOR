@@ -97,9 +97,7 @@ class ScmEngineConfigurations:
 
     def __post_init__(self):
         """
-        Read in and set sensible defaults for natural emissions,
-        if they are missing, setting concentrations and emissions
-        to flat values around the emission base year
+        Set sensible defaults for natural emissions if they are missing.
         """
         if self.nat_ch4_data is None:
             self.nat_ch4_data = pd.DataFrame(
@@ -110,15 +108,6 @@ class ScmEngineConfigurations:
             self.nat_n2o_data = pd.DataFrame(
                 data={"N2O": np.ones(self.nyend - self.nystart + 1) * 11.7027},
                 index=np.arange(self.nystart, self.nyend + 1),
-            )
-
-        # TODO : Possibly take this out or make more flexible
-        if self.conc_run:
-            self.concentrations_data.loc[self.emstart : self.emstart + 6].iloc[:] = (
-                self.concentrations_data.loc[self.emstart, :]
-            )
-            self.emissions_data.loc[self.emstart : self.emstart + 6].iloc[:] = (
-                self.emissions_data.loc[self.emstart, :]
             )
 
 
@@ -199,6 +188,12 @@ class ScmEngineForPatternScaling:
                 )
             )
 
+        _validate_scm_input_data(cfg)
+        cfg["emissions_data"] = cfg["emissions_data"].loc[cfg["nystart"] :].copy()
+        cfg["concentrations_data"] = (
+            cfg["concentrations_data"].loc[cfg["nystart"] :].copy()
+        )
+
         # Create the configuration object
         self.cfg = ScmEngineConfigurations(
             gaspam_data=input_handler.read_components(
@@ -235,7 +230,19 @@ class ScmEngineForPatternScaling:
         run_dict = {k: v for k, v in asdict(self.cfg).items() if not k.endswith("data")}
         run_dict["emstart"] = 2101
         run_dict["nyend"] = self.cfg.emstart + 5
-        base_forcing = run_single_experiment(run_dict, self.input_h)
+        baseline_emissions = self.cfg.emissions_data.copy()
+        baseline_concentrations = self.cfg.concentrations_data.copy()
+        base_input = self.input_h
+        if self.cfg.conc_run:
+            for data in (baseline_emissions, baseline_concentrations):
+                data.loc[self.cfg.emstart : self.cfg.emstart + 6, :] = data.loc[
+                    self.cfg.emstart, :
+                ].to_numpy()
+            baseline_cfg = asdict(self.cfg)
+            baseline_cfg["emissions_data"] = baseline_emissions
+            baseline_cfg["concentrations_data"] = baseline_concentrations
+            base_input = input_handler.InputHandler(baseline_cfg)
+        base_forcing = run_single_experiment(run_dict, base_input)
         for i, exp in enumerate(exps):
             run_dict_exp = run_dict.copy()
             if exp == "base":
@@ -248,8 +255,8 @@ class ScmEngineForPatternScaling:
                 scaling[i] = 1
                 continue
             multiplicator = int(multiplicator)
-            em_here = self.cfg.emissions_data.copy()
-            conc_here = self.cfg.concentrations_data.copy()
+            em_here = baseline_emissions.copy()
+            conc_here = baseline_concentrations.copy()
 
             if species in conc_here.columns:
                 conc_here.loc[self.cfg.emstart : self.cfg.emstart + 6, species] = (
@@ -362,9 +369,59 @@ def _validate_and_set_defaults(cfg):
             "The simulation start year (nystart) should not be after the emission start year."
         )
 
-    if cfg["emstart"] > cfg["nyend"]:
+    if cfg["nystart"] > cfg["nyend"]:
         raise ValueError(
-            f"emstart ({cfg['emstart']}) must be <= nyend ({cfg['nyend']}). "
-            "The emission start year should not be after the simulation end year."
+            f"nystart ({cfg['nystart']}) must be <= nyend ({cfg['nyend']}). "
+            "The simulation start year should not be after the simulation end year."
         )
     return cfg
+
+
+def _validate_scm_input_year_index(name, data):
+    """Validate the year index before resolving or checking the SCM horizon."""
+    if not isinstance(data, pd.DataFrame):
+        raise TypeError(f"{name} must be a pandas DataFrame")
+    if data.index.empty:
+        raise ValueError(f"{name} must have at least one year")
+    if not pd.api.types.is_integer_dtype(data.index.dtype):
+        raise ValueError(f"{name} must have an integer year index")
+    if not data.index.is_unique or not data.index.is_monotonic_increasing:
+        raise ValueError(f"{name} years must be unique and increasing")
+
+
+def _validate_scm_input_data(cfg):
+    """Validate annual coverage required by the SCM and its reference years."""
+    start_year = cfg["nystart"]
+    end_year = cfg["nyend"]
+    scm_defaults = concentrations_emissions_handler.check_pamset({})
+    reference_year = scm_defaults["ref_yr"]
+    if start_year > reference_year:
+        raise ValueError(
+            f"nystart ({start_year}) must be <= the SCM reference year "
+            f"({reference_year}) for correctly aligned emissions."
+        )
+
+    required_years = pd.Index(range(start_year, end_year + 1))
+    for name in ("emissions_data", "concentrations_data"):
+        data = cfg[name]
+        _validate_scm_input_year_index(name, data)
+
+        if name == "emissions_data":
+            years = pd.Index(range(start_year, max(end_year, reference_year) + 1))
+        else:
+            years = required_years.union(pd.Index([reference_year]))
+        if (
+            name == "emissions_data"
+            and not cfg["conc_run"]
+            and cfg["emstart"] <= end_year
+            and scm_defaults["lifetime_mode"] == "TAR"
+        ):
+            if start_year > 2000:
+                raise ValueError(
+                    f"nystart ({start_year}) must be <= 2000 for the SCM's "
+                    "TAR methane lifetime reference."
+                )
+            years = years.union(pd.Index([2000]))
+        missing = years.difference(data.index)
+        if not missing.empty:
+            raise ValueError(f"{name} is missing required years: {missing.tolist()}")

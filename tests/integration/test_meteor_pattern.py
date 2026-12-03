@@ -50,6 +50,106 @@ def test_meteor_scaling_scm_timeseries(test_data_dir):
     assert set(patterns.keys()) == set(["pr", "tas"])
 
 
+@pytest.fixture(scope="module")
+def pattern_for_horizon_tests(test_data_dir):
+    return MeteorPatternScaling(
+        "pdrmip-CanESM2-horizon",
+        {"tas": 2},
+        lambda exp: os.path.join(test_data_dir, f"small/pdrmip-{exp}_small.nc"),
+        exp_list=["base", "co2x2"],
+    )
+
+
+@pytest.fixture(scope="module")
+def forcing_for_horizon_tests(test_data_dir):
+    emissions = input_handler.read_inputfile(
+        os.path.join(test_data_dir, "rcp85_em_RCMIP.txt")
+    ).rename(columns={"CO2": "CO2_FF", "CO2.1": "CO2_AFOLU"})
+    concentrations = input_handler.read_inputfile(
+        os.path.join(test_data_dir, "rcp85_conc_RCMIP.txt")
+    )
+    return emissions, concentrations
+
+
+@pytest.mark.parametrize(
+    "emissions_end,concentrations_end,settings,expected_start,expected_end",
+    [
+        (2050, 2070, {}, 1750, 2050),
+        (2070, 2050, {}, 1750, 2050),
+        (2120, 2120, {}, 1750, 2100),
+        (2120, 2120, {"nyend": 2120}, 1750, 2120),
+        (2120, 2120, {"nyend": 2120, "conc_run": True}, 1750, 2120),
+        (2120, 2120, {"nystart": 1950, "emstart": 2150, "nyend": 2050}, 1950, 2050),
+    ],
+)
+def test_combined_prediction_horizons(
+    pattern_for_horizon_tests,
+    forcing_for_horizon_tests,
+    emissions_end,
+    concentrations_end,
+    settings,
+    expected_start,
+    expected_end,
+):
+    emissions, concentrations = forcing_for_horizon_tests
+    result = pattern_for_horizon_tests.predict_from_combined_experiment(
+        emissions.loc[:emissions_end],
+        concentrations.loc[:concentrations_end],
+        ["tas"],
+        **settings,
+    )["tas"]
+
+    np.testing.assert_array_equal(
+        result.time.dt.year.values, np.arange(expected_start, expected_end + 1)
+    )
+    assert np.isfinite(result.values).all()
+
+
+def test_combined_prediction_horizon_per_mode(
+    pattern_for_horizon_tests, forcing_for_horizon_tests
+):
+    emissions, concentrations = forcing_for_horizon_tests
+    result = pattern_for_horizon_tests.predict_from_combined_experiment(
+        emissions, concentrations, ["tas"], nyend=2120
+    )["tas"]
+    per_mode = pattern_for_horizon_tests.predict_from_combined_experiment(
+        emissions, concentrations, ["tas"], return_patterns_per_mode=True, nyend=2120
+    )["tas"]
+
+    np.testing.assert_array_equal(per_mode.time.dt.year, np.arange(1750, 2121))
+    np.testing.assert_allclose(per_mode.sum(dim="mode").values, result.values)
+
+
+def test_combined_prediction_default_matches_explicit_2100(
+    pattern_for_horizon_tests, forcing_for_horizon_tests
+):
+    emissions, concentrations = forcing_for_horizon_tests
+    default_result = pattern_for_horizon_tests.predict_from_combined_experiment(
+        emissions, concentrations, ["tas"]
+    )["tas"]
+    explicit_result = pattern_for_horizon_tests.predict_from_combined_experiment(
+        emissions, concentrations, ["tas"], nyend=2100
+    )["tas"]
+
+    xr.testing.assert_allclose(default_result, explicit_result)
+
+
+@pytest.mark.parametrize("input_name", ["emissions", "concentrations"])
+def test_combined_prediction_rejects_missing_coverage(
+    pattern_for_horizon_tests, forcing_for_horizon_tests, input_name
+):
+    emissions, concentrations = forcing_for_horizon_tests
+    if input_name == "emissions":
+        emissions = emissions.drop(index=2040)
+    else:
+        concentrations = concentrations.loc[:2100]
+
+    with pytest.raises(ValueError, match=rf"{input_name}_data.*(2040|2101)"):
+        pattern_for_horizon_tests.predict_from_combined_experiment(
+            emissions, concentrations, ["tas"], nyend=2120
+        )
+
+
 def test_pattern_from_cmip6(test_data_dir):
 
     datagetter = Cmip6MeteorDataGetter(

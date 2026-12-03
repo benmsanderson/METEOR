@@ -101,6 +101,7 @@ Emissions/Concentrations → Pattern Scaling → Annual Climate → Monthly Base
 
 ### Documentation
 - **[METEOR Interface Examples](notebooks/METEOR_Interface_Examples.ipynb)**: Complete tutorial with visualizations
+- **[Prediction Years and Forcing Inputs](docs/prediction_years.md)**: Simulation horizons, input coverage, and runs beyond 2100
 - **[GGCMI Phase 2 Crop Yield Impacts](docs/ggcm_crop_yield_impacts.md)**: Implementation notes and reference to Franke et al. (2020)
 
 ### Other Notebooks

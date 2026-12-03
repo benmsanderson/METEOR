@@ -55,6 +55,8 @@ def test_scm_engine_configurations():
 
 def test_forcer_engine():
     sefps = scm_forcer_engine.ScmEngineForPatternScaling(None)
+    assert (sefps.cfg.nystart, sefps.cfg.emstart, sefps.cfg.nyend) == (1950, 2000, 2100)
+    assert sefps.cfg.conc_run is True
     scaling = sefps.run_to_get_scaling(["base", "co2x2", "bcx10", "sulx7"])
     # assert np.allclose(scaling, [0.0, 4.08366688, 1.08897933, -7.62538963])
     assert len(scaling) == 4
@@ -210,6 +212,101 @@ def test_validata_and_set_defaults_error_handling():
         scm_forcer_engine._validate_and_set_defaults({"emstart": 1940, "nyend": 1940})
     with pytest.raises(ValueError, match=r"nystart \(1950\) must be <= nyend \(1940\)"):
         scm_forcer_engine._validate_and_set_defaults({"nyend": 1940})
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({}, (1750, 1850, 2100, False)),
+        ({"minimum_nyend": 2110}, (1750, 1850, 2110, False)),
+        ({"nyend": 2090, "minimum_nyend": 2110}, (1750, 1850, 2090, False)),
+        (
+            {"nystart": 1850, "emstart": 2200, "conc_run": True},
+            (1850, 2200, 2100, True),
+        ),
+    ],
+)
+def test_resolve_scm_prediction_options(options, expected):
+    data = pd.DataFrame(index=np.arange(1750, 2121))
+    resolved = scm_forcer_engine.resolve_scm_prediction_options(data, data, **options)
+    assert (
+        resolved["nystart"],
+        resolved["emstart"],
+        resolved["nyend"],
+        resolved["conc_run"],
+    ) == expected
+
+
+def test_resolve_scm_prediction_options_rejects_missing_coverage():
+    data = pd.DataFrame(index=np.arange(1750, 2121))
+    with pytest.raises(ValueError, match=r"emissions_data.*2050"):
+        scm_forcer_engine.resolve_scm_prediction_options(data.drop(index=2050), data)
+
+
+@pytest.mark.parametrize("input_name", ["emissions_data", "concentrations_data"])
+def test_scm_rejects_missing_values_in_required_years(input_name):
+    data = pd.DataFrame({"SO2": 1.0}, index=np.arange(1950, 2121))
+    cfg = {
+        "nystart": 1950,
+        "nyend": 2050,
+        "emstart": 2000,
+        "conc_run": False,
+        "emissions_data": data.copy(),
+        "concentrations_data": data.copy(),
+    }
+    cfg[input_name].loc[2005, "SO2"] = np.nan
+
+    with pytest.raises(ValueError, match=rf"{input_name}.*2005.*SO2"):
+        scm_forcer_engine._validate_scm_input_data(cfg)
+
+
+def test_scm_ignores_missing_values_outside_required_years():
+    data = pd.DataFrame({"SO2": 1.0}, index=np.arange(1950, 2121))
+    data.loc[2100, "SO2"] = np.nan
+    cfg = {
+        "nystart": 1950,
+        "nyend": 2050,
+        "emstart": 2000,
+        "conc_run": False,
+        "emissions_data": data,
+        "concentrations_data": data,
+    }
+    scm_forcer_engine._validate_scm_input_data(cfg)
+
+
+@pytest.mark.parametrize(
+    "conc_run,nyend,should_raise",
+    [(False, 2001, True), (True, 2001, False), (False, 2000, False)],
+)
+def test_scm_equal_start_year_validation(conc_run, nyend, should_raise):
+    cfg = {"nystart": 2000, "emstart": 2000, "nyend": nyend, "conc_run": conc_run}
+    if should_raise:
+        with pytest.raises(ValueError, match="requires nystart < emstart"):
+            scm_forcer_engine._validate_and_set_defaults(cfg)
+    else:
+        assert scm_forcer_engine._validate_and_set_defaults(cfg) == cfg
+
+
+def test_scm_engine_rejects_missing_values_and_equal_start():
+    default_engine = ScmEngineForPatternScaling(None)
+    emissions = default_engine.cfg.emissions_data.copy()
+    concentrations = default_engine.cfg.concentrations_data.copy()
+    cfg = {
+        "nystart": 1950,
+        "emstart": 2000,
+        "nyend": 2050,
+        "conc_run": False,
+        "emissions_data": emissions,
+        "concentrations_data": concentrations,
+    }
+    emissions.loc[2005, "SO2"] = np.nan
+    with pytest.raises(ValueError, match=r"emissions_data.*2005.*SO2"):
+        ScmEngineForPatternScaling(cfg.copy())
+
+    emissions.loc[2005, "SO2"] = default_engine.cfg.emissions_data.loc[2005, "SO2"]
+    cfg["emstart"] = cfg["nystart"]
+    with pytest.raises(ValueError, match="requires nystart < emstart"):
+        ScmEngineForPatternScaling(cfg.copy())
 
 
 @pytest.mark.parametrize("conc_run", [False, True])

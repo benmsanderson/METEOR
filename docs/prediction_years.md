@@ -48,11 +48,13 @@ The result includes annual predictions from `nystart` through `nyend`. Direct pr
 
 ## Inputs and forcing modes
 
-Both APIs require emissions and concentration DataFrames with unique, increasing integer year indices and complete required coverage. Interface custom scenarios accept DataFrames or CICERO-SCM formatted file paths, for example `{"emissions": emissions, "concentrations": concentrations}`. If custom concentrations are omitted, the interface uses the chosen `base_scenario` concentrations, defaulting to `ssp245`. File loading preserves all available years. Missing years or insufficient coverage raise an error; no values are extrapolated.
+Both APIs require emissions and concentration DataFrames with unique, increasing integer year indices and complete required coverage. Interface custom scenarios accept DataFrames or CICERO-SCM formatted file paths, for example `{"emissions": emissions, "concentrations": concentrations}`. If custom concentrations are omitted, the interface uses the chosen `base_scenario` concentrations, defaulting to `ssp245`. File loading preserves all available years. Missing years or missing values in supplied columns for required years raise an error; no values are extrapolated.
 
 `conc_run=False` is the default. CO2 is emissions-driven; other gases generally use supplied concentrations before `emstart` and emissions thereafter. Setting `emstart` after `nyend` keeps those other gases concentration-driven for the whole run. At the `emstart == nyend` boundary, some precalculated gases still use supplied concentrations for the final year. With `conc_run=True`, the SCM uses supplied concentrations for the concentration-driven gases; emissions are still needed for emissions-based forcing components.
 
 The SCM also uses fixed reference years. Both inputs must contain 2010, and emissions must have continuous coverage through 2010 even if the run ends earlier. `nystart` must not be later than 2010. For the default TAR methane lifetime in an emissions run with `emstart <= nyend`, `nystart` must not be later than 2000. Other required years in the simulation must also be present.
+
+For an emissions-driven run extending beyond `emstart`, `nystart` must be earlier than `emstart` so the SCM can initialize concentrations. The equality is allowed in concentration-driven runs and when the simulation ends at `emstart`.
 
 ## Compatibility and limitations
 

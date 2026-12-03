@@ -533,27 +533,18 @@ class MeteorPatternScaling:
             If the year settings or input coverage are invalid. The SCM also
             requires data for its reference years, which can extend beyond nyend.
         """
-        for name, data in (
-            ("emissions_data", emissions_data),
-            ("concentrations_data", concentrations_data),
-        ):
-            scm_forcer_engine._validate_scm_input_year_index(name, data)
-
-        if nystart is None:
-            nystart = emissions_data.index[0]
-        if emstart is None:
-            emstart = nystart + 100
-        if nyend is None:
-            nyend = min(2100, emissions_data.index[-1], concentrations_data.index[-1])
-
         # Setup and run scm-run to get forcing time series per forcing experiment
         # Run and make predictions per experiment
         # Combine predictions to full pattern
         cfg = {
-            "conc_run": conc_run,
-            "nystart": nystart,
-            "emstart": emstart,
-            "nyend": nyend,
+            **scm_forcer_engine.resolve_scm_prediction_options(
+                emissions_data,
+                concentrations_data,
+                nystart=nystart,
+                emstart=emstart,
+                nyend=nyend,
+                conc_run=conc_run,
+            ),
             "concentrations_data": concentrations_data,
             "emissions_data": emissions_data,
         }

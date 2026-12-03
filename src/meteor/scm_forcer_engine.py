@@ -374,6 +374,15 @@ def _validate_and_set_defaults(cfg):
             f"nystart ({cfg['nystart']}) must be <= nyend ({cfg['nyend']}). "
             "The simulation start year should not be after the simulation end year."
         )
+    if (
+        not cfg["conc_run"]
+        and cfg["nystart"] == cfg["emstart"]
+        and cfg["emstart"] < cfg["nyend"]
+    ):
+        raise ValueError(
+            "An emissions-driven run extending beyond emstart requires "
+            "nystart < emstart for SCM concentration initialization."
+        )
     return cfg
 
 
@@ -387,6 +396,69 @@ def _validate_scm_input_year_index(name, data):
         raise ValueError(f"{name} must have an integer year index")
     if not data.index.is_unique or not data.index.is_monotonic_increasing:
         raise ValueError(f"{name} years must be unique and increasing")
+
+
+def resolve_scm_prediction_options(
+    emissions_data,
+    concentrations_data,
+    *,
+    nystart=None,
+    emstart=None,
+    nyend=None,
+    conc_run=False,
+    minimum_nyend=None,
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """
+    Resolve and validate SCM settings for a pattern-scaling prediction.
+
+    Parameters
+    ----------
+    emissions_data, concentrations_data : pd.DataFrame
+        Annual input data indexed by year.
+    nystart, emstart, nyend : int, optional
+        Simulation start, emissions start, and inclusive simulation end.
+        Defaults are the first emissions year, 100 years later, and common
+        input coverage capped at 2100, respectively.
+    conc_run : bool, optional
+        Use concentration-driven SCM mode; defaults to False.
+    minimum_nyend : int, optional
+        Minimum inferred end year. An explicit ``nyend`` is not changed.
+
+    Returns
+    -------
+    dict
+        Resolved SCM settings without the input DataFrames.
+
+    Raises
+    ------
+    ValueError
+        If the years or required input coverage are invalid.
+    """
+    _validate_scm_input_year_index("emissions_data", emissions_data)
+    _validate_scm_input_year_index("concentrations_data", concentrations_data)
+    if nystart is None:
+        nystart = emissions_data.index[0]
+    if emstart is None:
+        emstart = nystart + 100
+    if nyend is None:
+        nyend = min(2100, emissions_data.index[-1], concentrations_data.index[-1])
+        if minimum_nyend is not None:
+            nyend = max(nyend, minimum_nyend)
+    options = {
+        "nystart": nystart,
+        "emstart": emstart,
+        "nyend": nyend,
+        "conc_run": conc_run,
+    }
+    _validate_and_set_defaults(options.copy())
+    _validate_scm_input_data(
+        {
+            **options,
+            "emissions_data": emissions_data,
+            "concentrations_data": concentrations_data,
+        }
+    )
+    return options
 
 
 def _validate_scm_input_data(cfg):
@@ -425,3 +497,11 @@ def _validate_scm_input_data(cfg):
         missing = years.difference(data.index)
         if not missing.empty:
             raise ValueError(f"{name} is missing required years: {missing.tolist()}")
+        missing_values = data.loc[years].isna()
+        if missing_values.any(axis=None):
+            missing_years = missing_values.index[missing_values.any(axis=1)].tolist()
+            missing_columns = missing_values.columns[missing_values.any()].tolist()
+            raise ValueError(
+                f"{name} has missing values in required years {missing_years} "
+                f"for columns {missing_columns}"
+            )

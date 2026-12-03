@@ -31,7 +31,7 @@ from .noise_generator import (
     train_noise_model_from_cmip6,
     validate_noise_model_cache,
 )
-from .scm_forcer_engine import _validate_scm_input_data, _validate_scm_input_year_index
+from .scm_forcer_engine import resolve_scm_prediction_options
 from .scm_input_lib import (
     load_emissions_concentrations,
     load_emissions_concentrations_from_name,
@@ -43,36 +43,20 @@ from .variable_transforms import get_variable_transform_config
 
 def _resolve_scm_options(em_data, conc_data, start_year, end_year, scm_options=None):
     """Resolve simulation settings and validate the requested output window."""
-    options = dict(scm_options or {})
-    _validate_scm_input_year_index("emissions_data", em_data)
-    _validate_scm_input_year_index("concentrations_data", conc_data)
-    nystart = options.get("nystart")
-    if nystart is None:
-        nystart = em_data.index[0]
-    emstart = options.get("emstart")
-    if emstart is None:
-        emstart = nystart + 100
-    nyend = options.get("nyend")
-    common_end = min(em_data.index[-1], conc_data.index[-1])
-    if nyend is None:
-        nyend = max(min(2100, common_end), end_year)
     if start_year > end_year:
         raise ValueError("start_year must be <= end_year")
-    if start_year < nystart:
-        raise ValueError(f"start_year ({start_year}) is before nystart ({nystart})")
-    if end_year > nyend:
-        raise ValueError(f"end_year ({end_year}) is after nyend ({nyend})")
-    if nystart > emstart:
-        raise ValueError(f"nystart ({nystart}) must be <= emstart ({emstart})")
-    resolved = {
-        "nystart": nystart,
-        "emstart": emstart,
-        "nyend": nyend,
-        "conc_run": options.get("conc_run", False),
-    }
-    _validate_scm_input_data(
-        {**resolved, "emissions_data": em_data, "concentrations_data": conc_data}
+    resolved = resolve_scm_prediction_options(
+        em_data,
+        conc_data,
+        minimum_nyend=end_year,
+        **(scm_options or {}),
     )
+    if start_year < resolved["nystart"]:
+        raise ValueError(
+            f"start_year ({start_year}) is before nystart ({resolved['nystart']})"
+        )
+    if end_year > resolved["nyend"]:
+        raise ValueError(f"end_year ({end_year}) is after nyend ({resolved['nyend']})")
     return resolved
 
 
@@ -1145,13 +1129,10 @@ class MeteorInterface:
                 annual_temp_prediction - annual_temp_prediction_base
             )
         temperature_input_anomaly = temp_scaling_ts - temperature_input_base.values
-        if len(temperature_input_anomaly) != len(annual_temp_prediction_gm_anomaly):
-            temperature_input_anomaly = (
-                extend_temeperature_anomaly_timeseries_for_scaling(
-                    annual_temp_prediction_gm_anomaly,
-                    temperature_input_anomaly,
-                )
-            )
+        temperature_input_anomaly = extend_temeperature_anomaly_timeseries_for_scaling(
+            annual_temp_prediction_gm_anomaly,
+            temperature_input_anomaly,
+        )
         temp_scaling = np.divide(
             temperature_input_anomaly.values,
             annual_temp_prediction_gm_anomaly.values,

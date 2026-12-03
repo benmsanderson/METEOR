@@ -1384,6 +1384,21 @@ def test_timeseries_scaling_extends_shorter_scaling_input(interface_factory):
     assert np.isclose(scaled.values[0, 0, 2], 3.0)
 
 
+def test_timeseries_scaling_aligns_equal_length_series_by_year(interface_factory):
+    interface, _ = interface_factory(model="TestModel", variables=("tas",))
+    _set_trained(interface, ["tas"])
+    annual_prediction = _annual_field([1.0, 2.0], [1750, 1751])
+    temp_scaling_ts = xr.DataArray(
+        [10.0, 20.0], dims=["year"], coords={"year": [1751, 1752]}
+    )
+
+    scaled = interface._compute_timeseries_scaling(
+        "tas", annual_prediction, 1750, "em", "conc", temp_scaling_ts
+    )
+
+    np.testing.assert_allclose(scaled.values.ravel(), [1.0, 10.0])
+
+
 def _composite_dataset(variable, n_months, values=None, start_year_attr=None):
     """Minimal (month, lat, lon) composite as returned by the data getter."""
     if values is None:

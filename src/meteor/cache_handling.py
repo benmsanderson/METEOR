@@ -104,8 +104,8 @@ def _generate_cmip6_cache_key(method_name, *args, **kwargs):
     ).hexdigest()  # nosec - Used for cache key generation, not security)
 
 
-def _generate_cmip7_cache_key(method_name, scenario_family, exp, fld, model):
-    """Generate a project- and scenario-family-specific processed-data key."""
+def _generate_cmip7_cache_key(method_name, scenario_mode, exp, fld, model):
+    """Generate a project- and scenario-mode-specific processed-data key."""
     cache_kind = {
         "get_single_var_mod_data": "raw",
         "get_single_var_mod_data_monthly": "monthly",
@@ -113,7 +113,7 @@ def _generate_cmip7_cache_key(method_name, scenario_family, exp, fld, model):
     }.get(method_name)
     if cache_kind is None:
         cache_kind = method_name
-    return f"{model}_{scenario_family}_{exp}_{fld}_{cache_kind}"
+    return f"{model}_{scenario_mode}_{exp}_{fld}_{cache_kind}"
 
 
 def _find_expected_variable_from_args(method_name, *args):
@@ -326,13 +326,13 @@ class CacheHandler:
         return dataset
 
     def load_cmip7_cached_data(
-        self, method_name, scenario_family, exp, fld, model, expected_type=None
+        self, method_name, scenario_mode, exp, fld, model, expected_type=None
     ):
         """Load validated CMIP7 processed data from its isolated subtree."""
         if not self.cache_functioning:
             raise RuntimeError("Cache is not functioning.")
         cache_key = _generate_cmip7_cache_key(
-            method_name, scenario_family, exp, fld, model
+            method_name, scenario_mode, exp, fld, model
         )
         return self._load_from_cmip6_cache(
             cache_key,
@@ -525,12 +525,12 @@ class CacheHandler:
             return
         self._save_cmip6_to_cache(cache_key, data)
 
-    def save_cmip7_to_cache(self, data, method_name, scenario_family, exp, fld, model):
+    def save_cmip7_to_cache(self, data, method_name, scenario_mode, exp, fld, model):
         """Save processed CMIP7 data under the project-specific cache tree."""
         if not self.cache_functioning:
             return
         cache_key = _generate_cmip7_cache_key(
-            method_name, scenario_family, exp, fld, model
+            method_name, scenario_mode, exp, fld, model
         )
         if data is None:
             logging.warning("No data provided to save to cache for key: %s", cache_key)

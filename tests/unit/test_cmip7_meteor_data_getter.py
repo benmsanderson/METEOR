@@ -62,18 +62,18 @@ class FakeCatalog:
         return {"selected-dataset": dataset}
 
 
-def _catalog_records(scenario_family, inconsistent_f=False):
-    experiments = get_cmip7_training_experiments(scenario_family)
-    family_forcing = 2 if scenario_family == "concentration" else 1
+def _catalog_records(scenario_mode, inconsistent_f=False):
+    experiments = get_cmip7_training_experiments(scenario_mode)
+    mode_forcing = 2 if scenario_mode == "concentration" else 1
     records = []
     for variable_id, branding_suffix in [
         ("tas", "tavg-h2m-hxy-u"),
         ("pr", "tavg-u-hxy-u"),
     ]:
         for experiment in experiments:
-            forcing = family_forcing
+            forcing = mode_forcing
             if inconsistent_f and experiment == experiments[-1]:
-                forcing = 3 if family_forcing == 1 else 1
+                forcing = 3 if mode_forcing == 1 else 1
             for realization in (1, 10):
                 records.append(
                     {
@@ -117,7 +117,7 @@ def _fake_dataset(variable_name, n_months=24):
 
 
 def _make_getter(
-    scenario_family,
+    scenario_mode,
     records,
     queries=None,
     open_calls=None,
@@ -129,7 +129,7 @@ def _make_getter(
     if open_calls is None:
         open_calls = []
     return Cmip7MeteorDataGetter(
-        scenario_family=scenario_family,
+        scenario_mode=scenario_mode,
         catalog_factory=lambda: FakeCatalog(
             records, queries, open_calls, dataset_factory=dataset_factory
         ),
@@ -191,13 +191,13 @@ def test_selected_catalog_rows_use_the_selected_grid():
 
 
 @pytest.mark.parametrize(
-    ("scenario_family", "expected_member"),
+    ("scenario_mode", "expected_member"),
     [("concentration", "r1i1p1f2"), ("emissions", "r1i1p1f1")],
 )
-def test_selects_complete_member_with_family_consistent_forcing_index(
-    scenario_family, expected_member
+def test_selects_complete_member_with_mode_consistent_forcing_index(
+    scenario_mode, expected_member
 ):
-    getter = _make_getter(scenario_family, _catalog_records(scenario_family))
+    getter = _make_getter(scenario_mode, _catalog_records(scenario_mode))
 
     assert getter.get_models_avail() == ["UKESM1-3-LL"]
     assert getter.check_if_model_has_data("UKESM1-3-LL")
@@ -210,7 +210,7 @@ def test_selects_complete_member_with_family_consistent_forcing_index(
             assert field_rows.iloc[0]["variant_label"] == expected_member
 
 
-def test_rejects_member_when_forcing_index_changes_within_family():
+def test_rejects_member_when_forcing_index_changes_within_mode():
     records = _catalog_records("concentration", inconsistent_f=True)
 
     with pytest.raises(
@@ -382,16 +382,16 @@ def test_dataset_without_time_coordinate_raises_contextual_error():
 
 
 @pytest.mark.parametrize(
-    ("scenario_family", "base_experiment"),
+    ("scenario_mode", "base_experiment"),
     [("concentration", "piControl"), ("emissions", "esm-piControl")],
 )
-def test_logical_base_and_co2x4_use_family_control_and_abrupt_experiments(
-    scenario_family, base_experiment
+def test_logical_base_and_co2x4_use_mode_control_and_abrupt_experiments(
+    scenario_mode, base_experiment
 ):
     open_calls = []
     getter = _make_getter(
-        scenario_family,
-        _catalog_records(scenario_family),
+        scenario_mode,
+        _catalog_records(scenario_mode),
         open_calls=open_calls,
         flds=["tas"],
     )
@@ -406,7 +406,7 @@ def test_logical_base_and_co2x4_use_family_control_and_abrupt_experiments(
 
 
 @pytest.mark.parametrize("monthly", [False, True])
-def test_family_composite_stitches_contiguous_time(monthly):
+def test_mode_composite_stitches_contiguous_time(monthly):
     getter = _make_getter("emissions", _catalog_records("emissions"), flds=["tas"])
 
     composite = getter.make_meteor_training_data_composite(
@@ -424,7 +424,7 @@ def test_family_composite_stitches_contiguous_time(monthly):
     assert composite["tas"].attrs["start_year"] == 1850
 
 
-def test_composite_rejects_experiments_from_other_scenario_family():
+def test_composite_rejects_experiments_from_other_scenario_mode():
     getter = _make_getter("concentration", _catalog_records("concentration"))
 
     with pytest.raises(ValueError, match="Cannot mix experiments outside"):
@@ -434,7 +434,7 @@ def test_composite_rejects_experiments_from_other_scenario_family():
 
 
 @pytest.mark.parametrize(
-    ("scenario_family", "scenario_key", "scenario_experiments", "base_experiment"),
+    ("scenario_mode", "scenario_key", "scenario_experiments", "base_experiment"),
     [
         (
             "concentration",
@@ -450,13 +450,13 @@ def test_composite_rejects_experiments_from_other_scenario_family():
         ),
     ],
 )
-def test_pattern_scaling_training_data_uses_selected_family(
-    scenario_family, scenario_key, scenario_experiments, base_experiment
+def test_pattern_scaling_training_data_uses_selected_mode(
+    scenario_mode, scenario_key, scenario_experiments, base_experiment
 ):
     open_calls = []
     getter = _make_getter(
-        scenario_family,
-        _catalog_records(scenario_family),
+        scenario_mode,
+        _catalog_records(scenario_mode),
         open_calls=open_calls,
         flds=["tas"],
     )
@@ -484,4 +484,4 @@ def test_missing_intake_esgf_has_optional_extra_install_hint(monkeypatch):
     )
 
     with pytest.raises(ImportError, match="install METEOR with the 'cmip7' extra"):
-        Cmip7MeteorDataGetter(scenario_family="emissions")
+        Cmip7MeteorDataGetter(scenario_mode="emissions")

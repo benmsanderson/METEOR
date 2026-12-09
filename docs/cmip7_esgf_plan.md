@@ -69,34 +69,34 @@ directly.
 ## CMIP7 training scenarios
 
 CMIP7 training retains `abrupt-4xCO2`. The control experiment depends on the
-scenario family and must remain paired with it for baseline subtraction.
+scenario mode and must remain paired with it for baseline subtraction.
 
-The training path must support either of two complete scenario families:
+The training path must support either of two complete scenario modes:
 
-| Family | Control experiment | Historical segment | Future segment |
+| Scenario mode | Control experiment | Historical segment | Future segment |
 | --- | --- | --- | --- |
 | Emissions driven | `esm-piControl` | `esm-hist` | `esm-scen7-h` |
 | Concentration driven | `piControl` | `historical` | `scen7-h` |
 
-METEOR must not mix the segments of the two families by default. The public
+METEOR must not mix the segments of the two modes by default. The public
 configuration can expose a logical setting such as:
 
 ```python
 data_getter_kwargs={
     "project": "CMIP7",
-    "scenario_family": "concentration",  # or "emissions"
+    "scenario_mode": "concentration",  # or "emissions"
 }
 ```
 
-The default family is concentration driven because it is the closest analogue
+The default mode is concentration driven because it is the closest analogue
 to the existing CMIP6 historical/SSP training path. Users can explicitly
-select the emissions-driven family.
+select the emissions-driven mode.
 
 The four logical training experiments used internally remain, with `base`
-resolved from the selected family:
+resolved from the selected mode:
 
-- `base` -> `esm-piControl` for the emissions-driven family, or `piControl`
-  for the concentration-driven family
+- `base` -> `esm-piControl` for the emissions-driven mode, or `piControl`
+  for the concentration-driven mode
 - `co2x4` -> `abrupt-4xCO2`
 - scenario -> `historical` + `scen7-h`, or `esm-hist` + `esm-scen7-h`
 - `sulxanom` -> the selected transient composite, matching current behavior
@@ -154,15 +154,15 @@ historical, and `abrupt-4xCO2` experiments are under `CMIP`. Discovery must not
 force a single `activity_id` across the full training experiment list.
 
 For representative `source_id=UKESM1-3-LL` results, both variables were
-available for the experiments in both scenario families. The emissions-driven
-family had a common member, `r1i1p1f1`, across `esm-piControl`,
-`abrupt-4xCO2`, `esm-hist`, and `esm-scen7-h`. The concentration-driven family
+available for the experiments in both scenario modes. The emissions-driven
+mode had a common member, `r1i1p1f1`, across `esm-piControl`,
+`abrupt-4xCO2`, `esm-hist`, and `esm-scen7-h`. The concentration-driven mode
 had no exact full `variant_label` in common across `piControl`,
 `abrupt-4xCO2`, `historical`, and `scen7-h`. It did have a shared `r1i1p1`
 realization/initialization/physics identity, with `f2` for `historical` and
 `f1` for the other required experiments. Under the matching rule below, this
-model is complete for the emissions-driven family but not the
-concentration-driven family.
+model is complete for the emissions-driven mode but not the
+concentration-driven mode.
 
 These checks inspect catalog metadata only; opening a dataset to confirm the
 result variable name and time/calendar details remains part of retrieval
@@ -170,8 +170,8 @@ validation.
 
 Member matching uses `r/i/p` as the ensemble identity while preserving the
 forcing index. Require one consistent `f` across every required experiment in
-the selected scenario family; the concentration and emissions families may
-use different `f` values. Do not drop `f` during matching, because that could
+the selected scenario mode; concentration and emissions modes may use
+different `f` values. Do not drop `f` during matching, because that could
 mix distinct forcing realizations. Keep the original full `variant_label` in
 diagnostics and errors.
 
@@ -195,7 +195,7 @@ diagnostics and errors.
   - yearly dimension named `year`;
   - leading singleton `ens` dimension;
   - `start_year` retained for time-window handling.
-- Build historical/scenario composites for either CMIP7 scenario family.
+- Build historical/scenario composites for either CMIP7 scenario mode.
 - Do not duplicate unrelated CMIP6/GCS code.
 
 ### Existing common/shared behavior
@@ -258,7 +258,7 @@ compatible.
 - Keep CMIP6 as the default, so existing callers do not change.
 - Dispatch to `Cmip6MeteorDataGetter` or `Cmip7MeteorDataGetter` from the
   `project` setting.
-- Forward CMIP7-specific settings, including scenario family, ESGF facets,
+- Forward CMIP7-specific settings, including scenario mode, ESGF facets,
   dataset-opening options, and optional ESGF cache location.
 - Preserve the same downstream training dictionary and return types.
 - Include the project in trained-model names to validate the correct cache.
@@ -270,8 +270,8 @@ network access.
 
 Focused tests should cover:
 
-- CMIP7 search facets and scenario-family selection.
-- Rejection of mixed or incomplete scenario families.
+- CMIP7 search facets and scenario-mode selection.
+- Rejection of mixed or incomplete scenario modes.
 - Verification that emissions-driven training uses `esm-piControl` for
   baseline subtraction while concentration-driven training uses `piControl`.
 - Consistent member selection across `piControl`, `abrupt-4xCO2`, and both
@@ -300,26 +300,26 @@ focused tests before work on the next phase begins.
 - Query representative CMIP7 records through `intake-esgf`.
 - Record the exact `variable_id`, `variable_branding_suffix`, frequency, grid,
   activity, and member facets used for `tas` and `pr`.
-- Decide whether the default scenario family is concentration driven or
+- Decide whether the default scenario mode is concentration driven or
   emissions driven.
-- Finalize the `project`, `scenario_family`, variable-mapping, and optional
+- Finalize the `project`, `scenario_mode`, variable-mapping, and optional
   dependency APIs.
 - Add small typed configuration objects or mappings for:
-  - control/historical/future experiments by family;
+  - control/historical/future experiments by scenario mode;
   - METEOR-to-CMIP7 variables;
   - CMIP7-to-METEOR result variables.
 
 **Tests**
 
-- Unit-test both scenario-family mappings, including `esm-piControl`.
-- Test invalid or mixed scenario-family configuration.
+- Unit-test both scenario-mode mappings, including `esm-piControl`.
+- Test invalid or mixed scenario-mode configuration.
 - Test variable mapping lookup, including missing and ambiguous mappings.
 - Assert configuration maps are complete for the initially supported variables.
 
 **Acceptance criteria**
 
 - No experimental CMIP7 identifier remains a placeholder.
-- Both supported families resolve to one control, one historical, and one
+- Both supported modes resolve to one control, one historical, and one
   future experiment.
 - Mapping behavior is documented and independently testable.
 
@@ -356,10 +356,10 @@ focused tests before work on the next phase begins.
 
 - Add `src/meteor/cmip7_meteor_data_getter.py`.
 - Lazily import `intake-esgf` so CMIP6 remains usable without it.
-- Build an `ESGFCatalog` search for the selected CMIP7 project, family,
+- Build an `ESGFCatalog` search for the selected CMIP7 project, scenario mode,
   variable mappings, models, and required experiments.
 - Normalize `variant_label` to a consistent member field.
-- Select members with complete data across the family-specific control,
+- Select members with complete data across the mode-specific control,
   `abrupt-4xCO2`, historical, and future experiments.
 - Keep the ESGF catalog DataFrame available for model/member diagnostics.
 
@@ -369,14 +369,14 @@ focused tests before work on the next phase begins.
 - Cover one and multiple models.
 - Cover `variant_label`, legacy `member_id`, and malformed/missing member
   metadata.
-- Test matching by `r/i/p`, consistent `f` within each scenario family, and
-  different `f` values across the two families.
+- Test matching by `r/i/p`, consistent `f` within each scenario mode, and
+  different `f` values across the two modes.
 - Test that selected records share a `grid_label` across requested variables
   and experiments when that facet is present.
 - Ensure an unavailable experiment, variable, or complete member raises an
   informative error.
 - Test deterministic selection of `r1` rather than lexicographic `r10`.
-- Verify the emissions family requires `esm-piControl`, not `piControl`.
+- Verify emissions mode requires `esm-piControl`, not `piControl`.
 
 **Acceptance criteria**
 
@@ -389,8 +389,8 @@ focused tests before work on the next phase begins.
 
 - Added `Cmip7MeteorDataGetter` with lazy `intake-esgf` loading, configurable
   search facets, model filtering, normalized member labels, and complete-member
-  selection using the family-specific forcing-index rule and a shared grid.
-- Added mocked unit coverage for search facets, both scenario families,
+  selection using the mode-specific forcing-index rule and a shared grid.
+- Added mocked unit coverage for search facets, both scenario modes,
   incomplete `f` combinations, numeric member ordering, legacy `member_id`,
   multiple models, malformed labels, and the missing-extra error.
 - Dataset opening and METEOR data normalization remain Phase 4; interface
@@ -436,7 +436,7 @@ focused tests before work on the next phase begins.
   `get_single_var_mod_data_yearmean()` using a cloned, one-row ESGF catalog.
 - Dataset opening disables cell-measure searches, forces undecoded time, and
   forwards streaming and xarray open options. Variables, spatial dimensions,
-  `start_year`, and the 150-year family control limit are normalized.
+  `start_year`, and the 150-year mode-specific control limit are normalized.
 - Added mocked tests for selected-row opening, option forwarding, output
   variable renaming, monthly/yearly shapes, control truncation, and missing
   variables. The regular test suite and formatting/lint checks pass.
@@ -457,7 +457,7 @@ focused tests before work on the next phase begins.
 
 **Tests**
 
-- Assert logical-to-physical experiment mappings for both families.
+- Assert logical-to-physical experiment mappings for both modes.
 - Test historical/future joins for monthly and yearly data.
 - Cover overlap behavior and incomplete-month boundaries.
 - Test that fields align on the same member and spatial grid.
@@ -467,19 +467,19 @@ focused tests before work on the next phase begins.
 
 **Acceptance criteria**
 
-- Both scenario families produce contiguous, complete training data.
+- Both scenario modes produce contiguous, complete training data.
 - No code path combines `esm-hist` with `scen7-h` or `historical` with
   `esm-scen7-h`.
 - The control experiment is correctly paired in all downstream uses.
 
 **Implementation checkpoint (2026-11-30)**
 
-- Added logical `base` and `co2x4` mapping, family-restricted composite
+- Added logical `base` and `co2x4` mapping, mode-restricted composite
   assembly, and `prepare_pattern_scaling_training_data()`.
 - The scenario composite is returned under the selected future experiment
   key; `sulxanom` references that same transient composite.
 - Added mocked tests for both control mappings, monthly/yearly continuity,
-  expected training keys, and mixed-family rejection. The regular test suite
+  expected training keys, and mixed-mode rejection. The regular test suite
   and formatting/lint checks pass.
 
 ### Phase 6: Add isolated processed and trained-model caches
@@ -510,7 +510,7 @@ focused tests before work on the next phase begins.
 **Implementation checkpoint (2026-11-30)**
 
 - Added `cmip7` processed-data cache keys and load/save methods, including the
-  scenario family in each key. The getter caches raw, monthly, and yearly data.
+  scenario mode in each key. The getter caches raw, monthly, and yearly data.
 - ESGF local downloads use `<cache-root>/cmip7/esgf` by default, with an
   explicit `esgf_cache_dir` override.
 - Pattern-scaling and noise-model path helpers accept a project namespace;
@@ -524,7 +524,7 @@ focused tests before work on the next phase begins.
 **Implementation**
 
 - Add `project` selection while defaulting to `CMIP6`.
-- Add `scenario_family` for CMIP7.
+- Add `scenario_mode` for CMIP7.
 - Forward additional ESGF search, dataset-open, and cache options.
 - Instantiate `Cmip7MeteorDataGetter` only for CMIP7.
 - Include the project in trained-model provenance and cache validation.
@@ -548,14 +548,14 @@ focused tests before work on the next phase begins.
 
 **Implementation checkpoint (2026-11-30)**
 
-- `MeteorInterface` accepts `project="CMIP7"` and `scenario_family`, defaults
+- `MeteorInterface` accepts `project="CMIP7"` and `scenario_mode`, defaults
   to CMIP6, rejects unknown projects, and forwards CMIP7 search/open options.
 - Pattern/noise training and absolute-reference lookups use the selected
   project's historical, future, and control experiments. SSP forcing inputs
   remain the generation trajectories.
 - Pattern/noise model cache names include the project. CMIP6 getter options
-  that conflict with CMIP7 family/configuration are rejected explicitly.
-- Added mocked interface tests for default/selected getter dispatch, family
+  that conflict with CMIP7 mode/configuration are rejected explicitly.
+- Added mocked interface tests for default/selected getter dispatch, mode
   experiment routing, cache naming, and invalid configuration. Run these
   before treating Phase 7 as complete.
 
@@ -566,7 +566,7 @@ focused tests before work on the next phase begins.
 - Add the agreed `intake-esgf` dependency form, initially recommended as an
   optional `cmip7` extra.
 - Add a clear missing-dependency error for direct CMIP7 use.
-- Add one CMIP7 example for each supported scenario family.
+- Add one CMIP7 example for each supported scenario mode.
 - Update the main README feature/module table only once the API is finalized.
 
 **Tests**
@@ -585,7 +585,7 @@ focused tests before work on the next phase begins.
 **Implementation checkpoint (2026-11-30)**
 
 - The optional `cmip7` extra, missing-dependency message, and README install/
-  usage examples for both scenario families are in place.
+  usage examples for both scenario modes are in place.
 - Registered a `network` pytest marker and added a one-year-window ESGF smoke
   test gated by `METEOR_RUN_ESGF_SMOKE=1`; normal test runs skip it.
 - The regular test suite and formatting/lint checks pass.
@@ -599,7 +599,7 @@ focused tests before work on the next phase begins.
 Fast, deterministic, and network-free. These should cover:
 
 - configuration and mapping branches;
-- scenario-family selection;
+- scenario-mode selection;
 - complete-member discovery;
 - dataset selection and normalization;
 - errors and empty-result behavior;
@@ -639,7 +639,7 @@ These tests must not be required for ordinary unit test runs.
 The target is decision-complete coverage rather than a percentage-only goal.
 Coverage should explicitly include:
 
-- both scenario families;
+- both scenario modes;
 - both CMIP control experiments;
 - complete and incomplete member sets;
 - every initially supported variable mapping;
@@ -666,7 +666,7 @@ API.
 
 ## Documentation
 
-- Add a CMIP7 example showing `project` and `scenario_family`.
+- Add a CMIP7 example showing `project` and `scenario_mode`.
 - Document installation of the optional CMIP7 dependency.
 - Document variable mappings and how advanced users override ESGF facets.
 - Keep CMIP6 examples unchanged.
@@ -679,14 +679,14 @@ API.
 
 Resolved decisions:
 
-- Default scenario family: `concentration`.
+- Default scenario mode: `concentration`.
 - `intake-esgf` dependency: optional `cmip7` extra.
 - Project selection: `project="CMIP7"` in `data_getter_kwargs`.
 - Initial variable/branding mappings:
   `tas` -> `tavg-h2m-hxy-u`;
   `pr` -> `tavg-u-hxy-u`, both at monthly frequency.
 - Member pairing uses `r/i/p` identity and requires a consistent `f` within
-  each scenario family, while allowing different `f` values between families.
+  each scenario mode, while allowing different `f` values between modes.
 - Initial member selection is automatic: choose the first numerically ordered
   complete member. A fixed-member override is deferred.
 - Initial supported variables are limited to `tas` and `pr`; additional

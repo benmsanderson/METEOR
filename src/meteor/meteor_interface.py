@@ -341,7 +341,7 @@ class MeteorInterface:
                 cache_handler=self.cache_handler,
             )
         else:
-            scenario_family = data_getter_kwargs.pop("scenario_family", "concentration")
+            scenario_mode = data_getter_kwargs.pop("scenario_mode", "concentration")
             unsupported_options = {
                 "tabids",
                 "exps",
@@ -354,23 +354,23 @@ class MeteorInterface:
             if unsupported_options:
                 raise ValueError(
                     "CMIP7 experiments and variables are configured by "
-                    "scenario_family and the CMIP7 variable map, while the "
+                    "scenario_mode and the CMIP7 variable map, while the "
                     "interface manages model and cache settings; unsupported "
                     f"options: {', '.join(sorted(unsupported_options))}"
                 )
             self._control_experiment = (
-                "esm-piControl" if scenario_family == "emissions" else "piControl"
+                "esm-piControl" if scenario_mode == "emissions" else "piControl"
             )
             self._historical_experiment = (
-                "esm-hist" if scenario_family == "emissions" else "historical"
+                "esm-hist" if scenario_mode == "emissions" else "historical"
             )
             self._future_experiment = (
-                "esm-scen7-h" if scenario_family == "emissions" else "scen7-h"
+                "esm-scen7-h" if scenario_mode == "emissions" else "scen7-h"
             )
             self.data_getter = Cmip7MeteorDataGetter(
                 models=[self.model],
                 flds=flds_to_request,
-                scenario_family=scenario_family,
+                scenario_mode=scenario_mode,
                 enable_cache=True,
                 cache_handler=self.cache_handler,
                 **data_getter_kwargs,

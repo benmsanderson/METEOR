@@ -23,7 +23,7 @@ repository root.
 ### CMIP7 ESGF Access
 
 Install the optional ESGF dependency with `pip install -e ".[cmip7]"`, then
-select a CMIP7 scenario family when creating the interface:
+select a CMIP7 scenario mode when creating the interface:
 
 ```python
 from meteor import MeteorInterface
@@ -33,13 +33,13 @@ emulator = MeteorInterface(
     variables=["tas", "pr"],
     data_getter_kwargs={
         "project": "CMIP7",
-        "scenario_family": "concentration",
+        "scenario_mode": "concentration",
     },
 )
 emulator.train()
 ```
 
-Use `scenario_family="emissions"` to train from `esm-piControl`, `esm-hist`,
+Use `scenario_mode="emissions"` to train from `esm-piControl`, `esm-hist`,
 and `esm-scen7-h` instead. CMIP6 remains the default when `project` is omitted.
 
 ### Simple Example

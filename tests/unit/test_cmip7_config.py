@@ -4,51 +4,51 @@ import pytest
 
 from meteor.cmip7_config import (
     CMIP7_CO2_EXPERIMENT,
-    DEFAULT_CMIP7_SCENARIO_FAMILY,
-    get_cmip7_scenario_family,
+    DEFAULT_CMIP7_SCENARIO_MODE,
+    get_cmip7_scenario_mode,
     get_cmip7_training_experiments,
     get_cmip7_variable,
 )
 
 
-def test_concentration_family_uses_concentration_driven_experiments():
-    family = get_cmip7_scenario_family("concentration")
+def test_concentration_mode_uses_concentration_driven_experiments():
+    mode = get_cmip7_scenario_mode("concentration")
 
-    assert family.control == "piControl"
-    assert family.historical == "historical"
-    assert family.future == "scen7-h"
-    assert family.experiments == ("piControl", "historical", "scen7-h")
-
-
-def test_emissions_family_uses_esm_control_for_baseline_subtraction():
-    family = get_cmip7_scenario_family("emissions")
-
-    assert family.control == "esm-piControl"
-    assert family.historical == "esm-hist"
-    assert family.future == "esm-scen7-h"
-    assert family.experiments == ("esm-piControl", "esm-hist", "esm-scen7-h")
+    assert mode.control == "piControl"
+    assert mode.historical == "historical"
+    assert mode.future == "scen7-h"
+    assert mode.experiments == ("piControl", "historical", "scen7-h")
 
 
-@pytest.mark.parametrize("family", ["concentration", "emissions"])
-def test_training_experiments_keep_the_co2_and_family_segments(family):
-    expected_control = get_cmip7_scenario_family(family).control
+def test_emissions_mode_uses_esm_control_for_baseline_subtraction():
+    mode = get_cmip7_scenario_mode("emissions")
 
-    assert get_cmip7_training_experiments(family) == (
+    assert mode.control == "esm-piControl"
+    assert mode.historical == "esm-hist"
+    assert mode.future == "esm-scen7-h"
+    assert mode.experiments == ("esm-piControl", "esm-hist", "esm-scen7-h")
+
+
+@pytest.mark.parametrize("scenario_mode", ["concentration", "emissions"])
+def test_training_experiments_keep_the_co2_and_mode_segments(scenario_mode):
+    expected_control = get_cmip7_scenario_mode(scenario_mode).control
+
+    assert get_cmip7_training_experiments(scenario_mode) == (
         expected_control,
         CMIP7_CO2_EXPERIMENT,
-        get_cmip7_scenario_family(family).historical,
-        get_cmip7_scenario_family(family).future,
+        get_cmip7_scenario_mode(scenario_mode).historical,
+        get_cmip7_scenario_mode(scenario_mode).future,
     )
 
 
-def test_unknown_scenario_family_is_rejected():
-    with pytest.raises(ValueError, match="Unsupported CMIP7 scenario family"):
-        get_cmip7_scenario_family("mixed")
+def test_unknown_scenario_mode_is_rejected():
+    with pytest.raises(ValueError, match="Unsupported CMIP7 scenario mode"):
+        get_cmip7_scenario_mode("mixed")
 
 
-def test_default_scenario_family_is_verified_and_complete():
-    assert DEFAULT_CMIP7_SCENARIO_FAMILY == "concentration"
-    assert get_cmip7_scenario_family(DEFAULT_CMIP7_SCENARIO_FAMILY)
+def test_default_scenario_mode_is_verified_and_complete():
+    assert DEFAULT_CMIP7_SCENARIO_MODE == "concentration"
+    assert get_cmip7_scenario_mode(DEFAULT_CMIP7_SCENARIO_MODE)
 
 
 @pytest.mark.parametrize(

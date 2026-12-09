@@ -12,8 +12,8 @@ import pandas as pd
 from .cache_handling import CacheHandler, find_suitable_cache_location
 from .cmip7_config import (
     CMIP7_CO2_EXPERIMENT,
-    DEFAULT_CMIP7_SCENARIO_FAMILY,
-    get_cmip7_scenario_family,
+    DEFAULT_CMIP7_SCENARIO_MODE,
+    get_cmip7_scenario_mode,
     get_cmip7_training_experiments,
     get_cmip7_variable,
 )
@@ -100,7 +100,7 @@ class Cmip7MeteorDataGetter:
         self,
         models: str | Sequence[str] | None = None,
         flds: str | Sequence[str] | None = None,
-        scenario_family: str = DEFAULT_CMIP7_SCENARIO_FAMILY,
+        scenario_mode: str = DEFAULT_CMIP7_SCENARIO_MODE,
         search_options: Mapping[str, Any] | None = None,
         dataset_open_options: Mapping[str, Any] | None = None,
         prefer_streaming: bool | None = None,
@@ -112,9 +112,9 @@ class Cmip7MeteorDataGetter:
     ) -> None:
         self.filter_models = self._normalise_models(models)
         self.flds = self._normalise_fields(flds)
-        self.scenario_family = scenario_family
-        self.family_experiments = get_cmip7_scenario_family(scenario_family)
-        self.exps = list(get_cmip7_training_experiments(scenario_family))
+        self.scenario_mode = scenario_mode
+        self.mode_experiments = get_cmip7_scenario_mode(scenario_mode)
+        self.exps = list(get_cmip7_training_experiments(scenario_mode))
         self.search_options = dict(search_options or {})
         self.dataset_open_options = dict(dataset_open_options or {})
         self.prefer_streaming = prefer_streaming
@@ -167,7 +167,7 @@ class Cmip7MeteorDataGetter:
             except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(
                     f"CMIP7 ESGF search failed for {field!r} in the "
-                    f"{scenario_family!r} scenario family."
+                    f"{scenario_mode!r} scenario mode."
                 ) from exc
 
             raw_frame = getattr(result, "df", None)
@@ -224,7 +224,7 @@ class Cmip7MeteorDataGetter:
             if not details:
                 details = "the ESGF searches returned no usable records"
             raise ValueError(
-                f"No complete CMIP7 {scenario_family} member found for fields "
+                f"No complete CMIP7 {scenario_mode} member found for fields "
                 f"{self.flds} and experiments {self.exps}. Requested models: "
                 f"{requested}. {details}"
             )
@@ -446,7 +446,7 @@ class Cmip7MeteorDataGetter:
         if self.enable_cache:
             cached = self.cache_handler.load_cmip7_cached_data(
                 "get_single_var_mod_data",
-                self.scenario_family,
+                self.scenario_mode,
                 exp,
                 fld,
                 model,
@@ -504,14 +504,14 @@ class Cmip7MeteorDataGetter:
         if variable.output_name != fld:
             dataset = dataset.rename({variable.output_name: fld})
 
-        control_experiment = get_cmip7_training_experiments(self.scenario_family)[0]
+        control_experiment = get_cmip7_training_experiments(self.scenario_mode)[0]
         if exp == control_experiment and dataset.sizes.get("time", 0) > 1800:
             dataset = dataset.isel(time=slice(0, 1800))
         if self.enable_cache:
             self.cache_handler.save_cmip7_to_cache(
                 dataset,
                 "get_single_var_mod_data",
-                self.scenario_family,
+                self.scenario_mode,
                 exp,
                 fld,
                 model,
@@ -523,7 +523,7 @@ class Cmip7MeteorDataGetter:
         if self.enable_cache:
             cached = self.cache_handler.load_cmip7_cached_data(
                 "get_single_var_mod_data_monthly",
-                self.scenario_family,
+                self.scenario_mode,
                 exp,
                 fld,
                 model,
@@ -537,7 +537,7 @@ class Cmip7MeteorDataGetter:
             self.cache_handler.save_cmip7_to_cache(
                 monthly,
                 "get_single_var_mod_data_monthly",
-                self.scenario_family,
+                self.scenario_mode,
                 exp,
                 fld,
                 model,
@@ -549,7 +549,7 @@ class Cmip7MeteorDataGetter:
         if self.enable_cache:
             cached = self.cache_handler.load_cmip7_cached_data(
                 "get_single_var_mod_data_yearmean",
-                self.scenario_family,
+                self.scenario_mode,
                 exp,
                 fld,
                 model,
@@ -563,7 +563,7 @@ class Cmip7MeteorDataGetter:
             self.cache_handler.save_cmip7_to_cache(
                 yearly,
                 "get_single_var_mod_data_yearmean",
-                self.scenario_family,
+                self.scenario_mode,
                 exp,
                 fld,
                 model,
@@ -575,13 +575,13 @@ class Cmip7MeteorDataGetter:
     ) -> Any:
         """Build a METEOR Dataset for a logical or physical CMIP7 experiment."""
         experiment_mapping = {
-            "base": self.family_experiments.control,
+            "base": self.mode_experiments.control,
             "co2x4": CMIP7_CO2_EXPERIMENT,
         }
         physical_experiment = experiment_mapping.get(exp, exp)
         if physical_experiment not in self.exps:
             raise KeyError(
-                f"CMIP7 {self.scenario_family!r} getter does not support "
+                f"CMIP7 {self.scenario_mode!r} getter does not support "
                 f"experiment {exp!r}; available: {self.exps}"
             )
 
@@ -602,14 +602,14 @@ class Cmip7MeteorDataGetter:
         overlap: Mapping[str, int | str] | None = None,
         monthly: bool = False,
     ) -> Any:
-        """Build a contiguous METEOR Dataset from family experiments."""
+        """Build a contiguous METEOR Dataset from scenario-mode experiments."""
         if not exps:
             raise ValueError("At least one CMIP7 experiment is required.")
         invalid_experiments = sorted(set(exps).difference(self.exps))
         if invalid_experiments:
             raise ValueError(
                 f"Cannot mix experiments outside the selected "
-                f"{self.scenario_family!r} family: {invalid_experiments}"
+                f"{self.scenario_mode!r} scenario mode: {invalid_experiments}"
             )
 
         loader = (
@@ -632,10 +632,10 @@ class Cmip7MeteorDataGetter:
         self, model_name: str, monthly: bool = False
     ) -> dict[str, Any]:
         """Prepare the CMIP7 training datasets for pattern scaling."""
-        family = self.family_experiments
-        scenario_name = family.future
+        mode = self.mode_experiments
+        scenario_name = mode.future
         scenario_data = self.make_meteor_training_data_composite(
-            [family.historical, family.future],
+            [mode.historical, mode.future],
             model_name,
             monthly=monthly,
         )

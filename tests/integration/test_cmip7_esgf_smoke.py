@@ -17,7 +17,7 @@ def test_cmip7_esgf_opens_bounded_monthly_tas(tmp_path):
     getter = Cmip7MeteorDataGetter(
         models="UKESM1-3-LL",
         flds="tas",
-        scenario_family="emissions",
+        scenario_mode="emissions",
         search_options={
             "file_start": "1850-01-01",
             "file_end": "1851-01-01",

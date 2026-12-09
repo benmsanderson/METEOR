@@ -772,7 +772,7 @@ def test_interface_dispatches_cmip7_options_to_cmip7_getter():
             cache_dir="/tmp",
             data_getter_kwargs={
                 "project": "CMIP7",
-                "scenario_family": "emissions",
+                "scenario_mode": "emissions",
                 "search_options": {"grid_label": "g110"},
                 "dataset_open_options": {"chunks": {"time": 12}},
                 "prefer_streaming": True,
@@ -784,7 +784,7 @@ def test_interface_dispatches_cmip7_options_to_cmip7_getter():
     kwargs = cmip7_getter.call_args.kwargs
     assert kwargs["models"] == ["UKESM1-3-LL"]
     assert kwargs["flds"] == ["pr", "tas"]
-    assert kwargs["scenario_family"] == "emissions"
+    assert kwargs["scenario_mode"] == "emissions"
     assert kwargs["search_options"] == {"grid_label": "g110"}
     assert kwargs["dataset_open_options"] == {"chunks": {"time": 12}}
     assert kwargs["prefer_streaming"] is True
@@ -834,7 +834,7 @@ def test_interface_uses_project_specific_training_experiments():
             cache_dir="/tmp",
             data_getter_kwargs={
                 "project": "CMIP7",
-                "scenario_family": "emissions",
+                "scenario_mode": "emissions",
             },
         )
 
@@ -890,7 +890,7 @@ def test_interface_noise_training_uses_cmip7_experiments_and_control():
             cache_dir="/tmp",
             data_getter_kwargs={
                 "project": "CMIP7",
-                "scenario_family": "emissions",
+                "scenario_mode": "emissions",
             },
         )
 

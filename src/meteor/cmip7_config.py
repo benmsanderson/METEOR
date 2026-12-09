@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class Cmip7ScenarioFamily:
-    """Physical experiments belonging to one CMIP7 training family."""
+class Cmip7ScenarioMode:
+    """Physical experiments belonging to one CMIP7 scenario mode."""
 
     control: str
     historical: str
@@ -13,7 +13,7 @@ class Cmip7ScenarioFamily:
 
     @property
     def experiments(self) -> tuple[str, ...]:
-        """Return the complete set of family-specific experiments."""
+        """Return the complete set of mode-specific experiments."""
         return (self.control, self.historical, self.future)
 
 
@@ -42,22 +42,22 @@ class Cmip7Variable:
 
 
 # Match ensemble identity by r/i/p, but retain f and require it to stay
-# consistent within a scenario family. Different families may use different f
+# consistent within a scenario mode. Different modes may use different f
 # indices; dropping f entirely could mix distinct forcing realizations.
-CMIP7_SCENARIO_FAMILIES = {
-    "concentration": Cmip7ScenarioFamily(
+CMIP7_SCENARIO_MODES = {
+    "concentration": Cmip7ScenarioMode(
         control="piControl",
         historical="historical",
         future="scen7-h",
     ),
-    "emissions": Cmip7ScenarioFamily(
+    "emissions": Cmip7ScenarioMode(
         control="esm-piControl",
         historical="esm-hist",
         future="esm-scen7-h",
     ),
 }
 
-DEFAULT_CMIP7_SCENARIO_FAMILY = "concentration"
+DEFAULT_CMIP7_SCENARIO_MODE = "concentration"
 CMIP7_CO2_EXPERIMENT = "abrupt-4xCO2"
 
 CMIP7_VARIABLES = {
@@ -72,8 +72,8 @@ CMIP7_VARIABLES = {
 }
 
 
-def get_cmip7_scenario_family(name: str) -> Cmip7ScenarioFamily:
-    """Return a validated CMIP7 scenario-family configuration.
+def get_cmip7_scenario_mode(name: str) -> Cmip7ScenarioMode:
+    """Return a validated CMIP7 scenario-mode configuration.
 
     Parameters
     ----------
@@ -83,14 +83,14 @@ def get_cmip7_scenario_family(name: str) -> Cmip7ScenarioFamily:
     Raises
     ------
     ValueError
-        If the family is not supported.
+        If the mode is not supported.
     """
     try:
-        return CMIP7_SCENARIO_FAMILIES[name]
+        return CMIP7_SCENARIO_MODES[name]
     except KeyError as exc:
-        choices = ", ".join(sorted(CMIP7_SCENARIO_FAMILIES))
+        choices = ", ".join(sorted(CMIP7_SCENARIO_MODES))
         raise ValueError(
-            f"Unsupported CMIP7 scenario family {name!r}; expected one of: {choices}"
+            f"Unsupported CMIP7 scenario mode {name!r}; expected one of: {choices}"
         ) from exc
 
 
@@ -117,7 +117,7 @@ def get_cmip7_variable(meteor_name: str) -> Cmip7Variable:
         ) from exc
 
 
-def get_cmip7_training_experiments(scenario_family: str) -> tuple[str, ...]:
-    """Return every experiment required to train one CMIP7 scenario family."""
-    family = get_cmip7_scenario_family(scenario_family)
-    return (family.control, CMIP7_CO2_EXPERIMENT, family.historical, family.future)
+def get_cmip7_training_experiments(scenario_mode: str) -> tuple[str, ...]:
+    """Return every experiment required to train one CMIP7 scenario mode."""
+    mode = get_cmip7_scenario_mode(scenario_mode)
+    return (mode.control, CMIP7_CO2_EXPERIMENT, mode.historical, mode.future)

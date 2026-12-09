@@ -237,6 +237,26 @@ def test_resolve_scm_prediction_options(options, expected):
     ) == expected
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"nystart": np.int64(1800), "emstart": np.int64(1900), "nyend": np.int64(2050)},
+    ],
+)
+def test_resolve_scm_prediction_options_returns_python_types(options):
+    """ciceroscm swaps non-int/float settings for its defaults (nyend 2100).
+
+    Years derived from a DataFrame index are np.int64, so the resolved
+    options must be plain Python ints whatever pandas version is installed.
+    """
+    data = pd.DataFrame(index=np.arange(1750, 2121, dtype=np.int64))
+    resolved = scm_forcer_engine.resolve_scm_prediction_options(data, data, **options)
+    for key in ("nystart", "emstart", "nyend"):
+        assert type(resolved[key]) is int
+    assert type(resolved["conc_run"]) is bool
+
+
 def test_resolve_scm_prediction_options_rejects_missing_coverage():
     data = pd.DataFrame(index=np.arange(1750, 2121))
     with pytest.raises(ValueError, match=r"emissions_data.*2050"):

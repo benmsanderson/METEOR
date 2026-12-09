@@ -444,11 +444,14 @@ def resolve_scm_prediction_options(
         nyend = min(2100, emissions_data.index[-1], concentrations_data.index[-1])
         if minimum_nyend is not None:
             nyend = max(nyend, minimum_nyend)
+    # ciceroscm silently replaces values that are not Python int/float (such
+    # as np.int64 from a DataFrame index) with its own defaults, e.g. nyend
+    # 2100, so pass plain Python types.
     options = {
-        "nystart": nystart,
-        "emstart": emstart,
-        "nyend": nyend,
-        "conc_run": conc_run,
+        "nystart": int(nystart),
+        "emstart": int(emstart),
+        "nyend": int(nyend),
+        "conc_run": bool(conc_run),
     }
     _validate_and_set_defaults(options.copy())
     _validate_scm_input_data(

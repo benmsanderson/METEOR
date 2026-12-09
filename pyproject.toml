@@ -48,7 +48,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cmip7 = ["intake-esgf"]
+cmip7 = ["intake-esgf", "pyarrow"]
 notebooks = [
     "ipywidgets",
     "notebook",

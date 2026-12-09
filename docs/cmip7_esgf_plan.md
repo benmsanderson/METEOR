@@ -551,8 +551,11 @@ focused tests before work on the next phase begins.
 - `MeteorInterface` accepts `project="CMIP7"` and `scenario_mode`, defaults
   to CMIP6, rejects unknown projects, and forwards CMIP7 search/open options.
 - Pattern/noise training and absolute-reference lookups use the selected
-  project's historical, future, and control experiments. SSP forcing inputs
-  remain the generation trajectories.
+  project's historical, future, and control experiments. The SCM forcing used
+  in training is the mode's own CMIP7 scenario (`scen7-h` / `esm-scen7-h`),
+  built on demand from the CMIP7 ScenarioMIP emissions on Zenodo
+  (`meteor.cmip7_forcing`); fitting against SSP2-4.5 forcing would leave the
+  scenario mismatch in the residual (aerosol) pattern and the noise.
 - Pattern/noise model cache names include the project. CMIP6 getter options
   that conflict with CMIP7 mode/configuration are rejected explicitly.
 - Added mocked interface tests for default/selected getter dispatch, mode

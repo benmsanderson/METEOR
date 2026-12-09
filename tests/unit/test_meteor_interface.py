@@ -5,6 +5,7 @@ Focus: Test critical new logic with clear behavior expectations.
 Strategy: Use mocks for expensive operations, verify transformations.
 """
 
+import os
 import re
 from unittest.mock import MagicMock, patch
 
@@ -871,7 +872,9 @@ def test_interface_pattern_scaling_uses_cmip7_cache_namespace():
 
     with (
         patch("meteor.meteor_interface.MeteorPatternScaling") as pattern_scaling,
-        patch("meteor.meteor_interface.load_ssp_config", return_value={}),
+        patch(
+            "meteor.meteor_interface.load_ssp_config", return_value={}
+        ) as load_ssp_config,
     ):
         interface._train_pattern_scaling(
             "tas", {"n_modes_pattern": 3, "training_scenario": "ssp245"}, verbose=False
@@ -881,6 +884,12 @@ def test_interface_pattern_scaling_uses_cmip7_cache_namespace():
     assert "cmip7-concentration-UKESM1-3-LL" in cache_path
     assert (
         pattern_scaling.call_args.args[0] == "cmip7-concentration-UKESM1-3-LL-aer-tas"
+    )
+    # The SCM forcing must be the CMIP7 scenario the data comes from, not the
+    # configured SSP, or the residual (aerosol) pattern absorbs the mismatch.
+    assert load_ssp_config.call_args.args[0] == "scen7-h"
+    assert load_ssp_config.call_args.kwargs["cache_dir"] == os.path.join(
+        "/tmp", "scm_inputs", "cmip7"
     )
 
 
@@ -907,7 +916,7 @@ def test_interface_noise_training_uses_cmip7_experiments_and_control():
         patch(
             "meteor.meteor_interface.load_emissions_concentrations_from_name",
             return_value=({}, {}),
-        ),
+        ) as load_forcing,
         patch(
             "meteor.meteor_interface.global_mean",
             return_value=xr.DataArray(np.ones(1201), dims=["month"]),
@@ -932,6 +941,7 @@ def test_interface_noise_training_uses_cmip7_experiments_and_control():
     ]
     assert train_noise.call_args.kwargs["baseline_experiment"] == "esm-piControl"
     assert train_noise.call_args.kwargs["cache_filename_prefix"] == "cmip7-emissions-"
+    assert load_forcing.call_args.args[0] == "esm-scen7-h"
 
 
 def test_train_with_custom_training_scenario(interface_factory):

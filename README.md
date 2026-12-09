@@ -38,6 +38,16 @@ emulator.train()
 Use `scenario_mode="emissions"` to train from `esm-piControl`, `esm-hist`,
 and `esm-scen7-h` instead. CMIP6 remains the default when `project` is omitted.
 
+CMIP7 models are fitted against the CMIP7 scenario's own forcing. METEOR does
+not ship CMIP7 scenario data: on first use it downloads the harmonised
+ScenarioMIP emissions (~2 MB) from
+[Zenodo record 19243739](https://doi.org/10.5281/zenodo.19243739)
+(Nicholls et al., CMIP7 ScenarioMIP GHG Forcing v1.1.0, CC-BY-4.0), verifies
+them against the published checksums, and converts them to CICERO-SCM input
+under `<cache_dir>/scm_inputs/cmip7/`. Any of `scen7-vl`, `scen7-ln`,
+`scen7-l`, `scen7-ml`, `scen7-m`, `scen7-hl` or `scen7-h` can also be used as a
+generation scenario. Please cite the record when you use these scenarios.
+
 ### Simple Example
 
 Generate 100 realizations of global temperature and precipitation for SSP2-4.5:

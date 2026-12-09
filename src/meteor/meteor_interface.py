@@ -535,7 +535,10 @@ class MeteorInterface:
                 training_data = self.data_getter.prepare_pattern_scaling_training_data(
                     self.model
                 )
-            ssp_config = load_ssp_config(config.get("training_scenario", "ssp245"))
+            ssp_config = load_ssp_config(
+                self._training_forcing_scenario(config),
+                cache_dir=self._cmip7_forcing_dir(),
+            )
 
         # Create pattern scaling model
         self.pattern_models[variable] = MeteorPatternScaling(
@@ -603,7 +606,8 @@ class MeteorInterface:
             # This ensures noise model training uses same temperature trajectory as generation
 
             em_data, conc_data = load_emissions_concentrations_from_name(
-                training_scenario
+                self._training_forcing_scenario(config),
+                cache_dir=self._cmip7_forcing_dir(),
             )
 
             # Generate pattern prediction
@@ -624,7 +628,8 @@ class MeteorInterface:
 
             if verbose:  # pragma: no cover
                 print(
-                    f"      → Using {training_scenario} pattern prediction for training"
+                    f"      → Using {self._training_forcing_scenario(config)} pattern "
+                    "prediction for training"
                 )
                 print(
                     f"      → Temperature trajectory: {len(monthly_warming_trimmed) // 12} years"
@@ -650,6 +655,21 @@ class MeteorInterface:
                 ),
                 verbose=verbose,
             )
+
+    def _training_forcing_scenario(self, config):
+        """Return the scenario whose forcing matches the training data.
+
+        CMIP6 trains on historical + ``training_scenario``. CMIP7 trains on
+        the scenario mode's own future experiment, so its SCM forcing must
+        be that experiment's (``scen7-h`` / ``esm-scen7-h``), not an SSP.
+        """
+        if self.project == "CMIP7":
+            return self._future_experiment
+        return config.get("training_scenario", "ssp245")
+
+    def _cmip7_forcing_dir(self):
+        """Keep converted CMIP7 forcing under this interface's cache."""
+        return os.path.join(self.cache_handler.cache_dir, "scm_inputs", "cmip7")
 
     def _training_data_experiments(self, variable, training_scenario=None):
         if self.project == "CMIP7":

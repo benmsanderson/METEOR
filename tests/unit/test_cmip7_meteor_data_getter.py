@@ -485,3 +485,38 @@ def test_missing_intake_esgf_has_optional_extra_install_hint(monkeypatch):
 
     with pytest.raises(ImportError, match="install METEOR with the 'cmip7' extra"):
         Cmip7MeteorDataGetter(scenario_mode="emissions")
+
+
+def test_pattern_cache_from_other_scenario_mode_is_rejected(tmp_path):
+    import pickle  # pylint: disable=import-outside-toplevel
+
+    cache_file = tmp_path / "model.pkl"
+    with open(cache_file, "wb") as handle:
+        pickle.dump(
+            {
+                "name": "cmip7-concentration-UKESM1-3-LL-aer-tas",
+                "patternflds": ["tas"],
+            },
+            handle,
+        )
+
+    concentration = _make_getter(
+        "concentration",
+        _catalog_records("concentration"),
+        esgf_cache_dir=str(tmp_path / "esgf"),
+    )
+    emissions = _make_getter(
+        "emissions",
+        _catalog_records("emissions"),
+        esgf_cache_dir=str(tmp_path / "esgf"),
+    )
+
+    valid, _, _ = concentration.validate_pattern_scaling_cache(
+        str(cache_file), "UKESM1-3-LL", variable="tas"
+    )
+    assert valid
+    valid, _, info = emissions.validate_pattern_scaling_cache(
+        str(cache_file), "UKESM1-3-LL", variable="tas"
+    )
+    assert not valid
+    assert "cmip7-emissions-UKESM1-3-LL-aer-tas" in info["message"]

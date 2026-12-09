@@ -878,8 +878,10 @@ def test_interface_pattern_scaling_uses_cmip7_cache_namespace():
         )
 
     cache_path = getter.validate_pattern_scaling_cache.call_args.args[0]
-    assert "cmip7-UKESM1-3-LL" in cache_path
-    assert pattern_scaling.call_args.args[0] == "cmip7-UKESM1-3-LL-aer-tas"
+    assert "cmip7-concentration-UKESM1-3-LL" in cache_path
+    assert (
+        pattern_scaling.call_args.args[0] == "cmip7-concentration-UKESM1-3-LL-aer-tas"
+    )
 
 
 def test_interface_noise_training_uses_cmip7_experiments_and_control():
@@ -929,7 +931,7 @@ def test_interface_noise_training_uses_cmip7_experiments_and_control():
         "esm-scen7-h",
     ]
     assert train_noise.call_args.kwargs["baseline_experiment"] == "esm-piControl"
-    assert train_noise.call_args.kwargs["cache_filename_prefix"] == "cmip7-"
+    assert train_noise.call_args.kwargs["cache_filename_prefix"] == "cmip7-emissions-"
 
 
 def test_train_with_custom_training_scenario(interface_factory):

@@ -9,6 +9,8 @@ import os
 import pandas as pd
 import xarray as xr
 
+from .cmip7_config import CMIP7_SCENARIO_MODES
+
 
 def find_suitable_cache_location():
     """
@@ -114,6 +116,21 @@ def _generate_cmip7_cache_key(method_name, scenario_mode, exp, fld, model):
     if cache_kind is None:
         cache_kind = method_name
     return f"{model}_{scenario_mode}_{exp}_{fld}_{cache_kind}"
+
+
+def _validate_cache_project(project):
+    """Reject trained-model cache keys other than CMIP6 or one CMIP7 mode.
+
+    CMIP7 keys carry the scenario mode (``cmip7-concentration``,
+    ``cmip7-emissions``) so models trained in one mode are never reused
+    for the other.
+    """
+    valid = {"cmip6"} | {f"cmip7-{mode}" for mode in CMIP7_SCENARIO_MODES}
+    if project not in valid:
+        raise ValueError(
+            f"Unsupported cache project {project!r}; expected one of "
+            f"{sorted(valid)}"
+        )
 
 
 def _find_expected_variable_from_args(method_name, *args):
@@ -701,8 +718,7 @@ class CacheHandler:
         cache_dir = os.path.join(self.cache_dir, "pattern_scaling")
 
         os.makedirs(cache_dir, exist_ok=True)
-        if project not in {"cmip6", "cmip7"}:
-            raise ValueError(f"Unsupported cache project {project!r}")
+        _validate_cache_project(project)
         if variable:
             return os.path.join(
                 cache_dir,
@@ -758,8 +774,7 @@ class CacheHandler:
         """
         if not self.cache_functioning:
             return None
-        if project not in {"cmip6", "cmip7"}:
-            raise ValueError(f"Unsupported cache project {project!r}")
+        _validate_cache_project(project)
         cache_dir = os.path.join(self.cache_dir, "noise_models")
 
         os.makedirs(cache_dir, exist_ok=True)

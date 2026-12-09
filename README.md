@@ -16,10 +16,6 @@ make virtual-environment
 source venv/bin/activate
 ```
 
-The default installation omits the Zarr dependency. To use the CMIP6 cloud data
-getter, install the optional extra with `pip install -e ".[cmip6]"` from the
-repository root.
-
 ### CMIP7 ESGF Access
 
 Install the optional ESGF dependency with `pip install -e ".[cmip7]"`, then

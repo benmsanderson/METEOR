@@ -15,6 +15,7 @@ import xarray as xr
 
 from .cache_handling import CacheHandler
 from .cmip6_meteor_data_getter import Cmip6MeteorDataGetter
+from .cmip7_config import get_cmip7_scenario_mode
 from .cmip7_meteor_data_getter import Cmip7MeteorDataGetter
 from .ensemble_output import EnsembleOutput, VariableOutput
 from .geo_data_utils import (
@@ -326,6 +327,7 @@ class MeteorInterface:
                 tabids_for_flds_to_request.append("Amon")
 
         if project == "CMIP6":
+            self._cache_project = "cmip6"
             self._control_experiment = "piControl"
             self._historical_experiment = "historical"
             self._future_experiment = data_getter_kwargs.get(
@@ -358,15 +360,11 @@ class MeteorInterface:
                     "interface manages model and cache settings; unsupported "
                     f"options: {', '.join(sorted(unsupported_options))}"
                 )
-            self._control_experiment = (
-                "esm-piControl" if scenario_mode == "emissions" else "piControl"
-            )
-            self._historical_experiment = (
-                "esm-hist" if scenario_mode == "emissions" else "historical"
-            )
-            self._future_experiment = (
-                "esm-scen7-h" if scenario_mode == "emissions" else "scen7-h"
-            )
+            mode = get_cmip7_scenario_mode(scenario_mode)
+            self._cache_project = f"cmip7-{scenario_mode}"
+            self._control_experiment = mode.control
+            self._historical_experiment = mode.historical
+            self._future_experiment = mode.future
             self.data_getter = Cmip7MeteorDataGetter(
                 models=[self.model],
                 flds=flds_to_request,
@@ -504,7 +502,7 @@ class MeteorInterface:
         verbose : bool
             Print training progress messages
         """
-        project_key = self.project.lower()
+        project_key = self._cache_project
         cache_file = self.cache_handler.get_pattern_scaling_cache_path(
             self.model, variable=variable, project=project_key
         )
@@ -573,7 +571,7 @@ class MeteorInterface:
         verbose : bool
             Print training progress messages
         """
-        project_key = self.project.lower()
+        project_key = self._cache_project
         cache_file = self.cache_handler.get_noise_model_cache_path(
             self.model, variable, project=project_key
         )
@@ -647,7 +645,9 @@ class MeteorInterface:
                 custom_global_temp=monthly_warming_trimmed,  # ✅ Pass pattern prediction
                 cache_dir=os.path.join(self.cache_handler.cache_dir, "noise_models"),
                 baseline_experiment=self._control_experiment,
-                cache_filename_prefix=("cmip7-" if self.project == "CMIP7" else ""),
+                cache_filename_prefix=(
+                    "" if self.project == "CMIP6" else f"{self._cache_project}-"
+                ),
                 verbose=verbose,
             )
 

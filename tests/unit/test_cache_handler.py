@@ -354,23 +354,36 @@ def test_cmip7_processed_cache_is_separate_and_roundtrips(tmp_path):
 def test_trained_model_cache_paths_include_project(tmp_path):
     handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
 
-    cmip6_pattern = handler.get_pattern_scaling_cache_path(
-        "UKESM1-3-LL", variable="tas"
-    )
-    cmip7_pattern = handler.get_pattern_scaling_cache_path(
-        "UKESM1-3-LL", variable="tas", project="cmip7"
-    )
-    cmip6_noise = handler.get_noise_model_cache_path("UKESM1-3-LL", "tas")
-    cmip7_noise = handler.get_noise_model_cache_path(
-        "UKESM1-3-LL", "tas", project="cmip7"
-    )
+    pattern = {
+        project: handler.get_pattern_scaling_cache_path(
+            "UKESM1-3-LL", variable="tas", project=project
+        )
+        for project in ("cmip6", "cmip7-concentration", "cmip7-emissions")
+    }
+    noise = {
+        project: handler.get_noise_model_cache_path(
+            "UKESM1-3-LL", "tas", project=project
+        )
+        for project in ("cmip6", "cmip7-concentration", "cmip7-emissions")
+    }
 
-    assert cmip6_pattern != cmip7_pattern
-    assert "cmip6-" in cmip6_pattern
-    assert "cmip7-" in cmip7_pattern
-    assert cmip6_noise != cmip7_noise
-    assert cmip6_noise.endswith("UKESM1-3-LL_tas_noise_model.pkl")
-    assert "cmip7-" in cmip7_noise
+    # Every project/mode gets its own file, so an emissions-driven model is
+    # never reused for a concentration-driven request or vice versa.
+    assert len(set(pattern.values())) == 3
+    assert len(set(noise.values())) == 3
+    assert "cmip6-" in pattern["cmip6"]
+    assert "cmip7-emissions-UKESM1-3-LL" in pattern["cmip7-emissions"]
+    assert noise["cmip6"].endswith("UKESM1-3-LL_tas_noise_model.pkl")
+    assert "cmip7-concentration-UKESM1-3-LL" in noise["cmip7-concentration"]
+
+
+@pytest.mark.parametrize("project", ["cmip7", "cmip5", "cmip7-medium"])
+def test_trained_model_cache_paths_reject_unknown_project(tmp_path, project):
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+    with pytest.raises(ValueError, match="Unsupported cache project"):
+        handler.get_pattern_scaling_cache_path("M", variable="tas", project=project)
+    with pytest.raises(ValueError, match="Unsupported cache project"):
+        handler.get_noise_model_cache_path("M", "tas", project=project)
 
 
 def test_resolve_cached_model_path_prefers_artifact(tmp_path):

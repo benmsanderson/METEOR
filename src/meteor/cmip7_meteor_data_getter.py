@@ -114,6 +114,9 @@ class Cmip7MeteorDataGetter:
         self.flds = self._normalise_fields(flds)
         self.scenario_mode = scenario_mode
         self.mode_experiments = get_cmip7_scenario_mode(scenario_mode)
+        # Trained-model caches are keyed per mode so that concentration- and
+        # emissions-driven models for the same source_id never collide.
+        self.cache_project = f"cmip7-{scenario_mode}"
         self.exps = list(get_cmip7_training_experiments(scenario_mode))
         self.search_options = dict(search_options or {})
         self.dataset_open_options = dict(dataset_open_options or {})
@@ -651,7 +654,7 @@ class Cmip7MeteorDataGetter:
         self, cache_file: str, model_name: str, scenario: str = "aer", variable=None
     ):
         """Validate the project-specific pattern-scaling cache contents."""
-        expected_name = f"cmip7-{model_name}-{scenario}"
+        expected_name = f"{self.cache_project}-{model_name}-{scenario}"
         expected_fields = {variable} if variable is not None else set(self.flds)
         if variable is not None:
             expected_name = f"{expected_name}-{variable}"

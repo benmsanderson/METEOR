@@ -117,15 +117,6 @@ class ScmEngineConfigurations:
         if len(self.emissions_data) and self.emissions_data.index[0] < self.nystart:
             self.emissions_data = self.emissions_data.loc[self.nystart :]
 
-        # TODO : Possibly take this out or make more flexible
-        if self.conc_run:
-            self.concentrations_data.loc[self.emstart : self.emstart + 6].iloc[:] = (
-                self.concentrations_data.loc[self.emstart, :]
-            )
-            self.emissions_data.loc[self.emstart : self.emstart + 6].iloc[:] = (
-                self.emissions_data.loc[self.emstart, :]
-            )
-
 
 def run_single_experiment(pamset, input_h):
     """

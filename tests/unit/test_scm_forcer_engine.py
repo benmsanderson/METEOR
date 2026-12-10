@@ -206,3 +206,18 @@ def test_validata_and_set_defaults_error_handling():
         ValueError, match=r"nystart \(1950\) must be <= emstart \(1940\)"
     ):
         scm_forcer_engine._validate_and_set_defaults({"emstart": 1940, "nyend": 1940})
+
+
+@pytest.mark.parametrize("nystart", [1750, 1850, 1950])
+def test_emissions_are_aligned_with_the_first_simulated_year(nystart):
+    """ciceroscm >= 2.1.5 reads emissions by position from nystart.
+
+    The packaged scenario files start in 1750; the engine must hand
+    ciceroscm emissions that start exactly at nystart.
+    """
+    engine = ScmEngineForPatternScaling(
+        {"nystart": nystart, "emstart": max(nystart, 1850), "nyend": 2100}
+    )
+    emissions = engine.cfg.emissions_data
+    assert emissions.index[0] == nystart
+    assert emissions.index[-1] >= 2100

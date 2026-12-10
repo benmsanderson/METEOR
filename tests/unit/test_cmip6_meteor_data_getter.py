@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from meteor import cache_handling, cmip6_meteor_data_getter
+from meteor import cache_handling, cmip6_meteor_data_getter, cmip_data_utils
 from meteor.cache_handling import CacheHandler
 
 
@@ -314,6 +314,42 @@ def test_year_mean_monthly_function():
     yearly_data_3years = cmip6_meteor_data_getter.year_mean_monthly(test_data_3years)
     assert yearly_data_3years.shape[0] == 3
     assert yearly_data_3years.shape[1:] == test_data_3years.shape[1:]
+
+
+def test_yearly_dataarray_from_monthly_trims_partial_year():
+    monthly = xr.DataArray(
+        np.arange(29, dtype=float).reshape(1, 29, 1, 1),
+        dims=["ens", "month", "lat", "lon"],
+        coords={"ens": [1], "month": np.arange(29), "lat": [0], "lon": [0]},
+    )
+
+    yearly = cmip_data_utils.yearly_dataarray_from_monthly(monthly)
+
+    assert yearly.dims == ("ens", "year", "lat", "lon")
+    assert yearly.sizes["year"] == 2
+    assert yearly["year"].values.tolist() == [0, 1]
+    np.testing.assert_allclose(yearly.values.ravel(), [5.5, 17.5])
+
+
+def test_stitch_experiment_dataarrays_scales_monthly_overlap():
+    historical = xr.DataArray(
+        np.arange(36), dims=["month"], coords={"month": np.arange(36)}
+    )
+    scenario = xr.DataArray(
+        np.arange(100, 124), dims=["month"], coords={"month": np.arange(24)}
+    )
+
+    composite = cmip_data_utils.stitch_experiment_dataarrays(
+        ["historical", "ssp245"],
+        [historical, scenario],
+        overlap={"ssp245": 1},
+        monthly=True,
+    )
+
+    assert composite.sizes["month"] == 48
+    assert composite["month"].values.tolist() == list(range(48))
+    np.testing.assert_array_equal(composite.values[:24], np.arange(24))
+    np.testing.assert_array_equal(composite.values[24:], np.arange(100, 124))
 
 
 def test_helper_functions():

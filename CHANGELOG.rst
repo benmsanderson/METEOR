@@ -20,6 +20,7 @@ The changes listed in this file are categorised as follows:
 ### Added
 
 - **Seasonal scaling of the noise** (``seasonal_scaling``, on by default except for pr): the noise is rescaled per gridcell and calendar month, so it has a seasonal cycle of variance. Changes tas output and invalidates cached tas noise models. Files that use it are written as schema version 2
+- **Local coupling of one variable's noise to another's** (``coupling_parent``, e.g. ``"tas"`` for pr; off by default): each gridcell's anomaly is a seasonally varying multiple of the parent's plus a residual, which the EOFs and VAR model. Gives realistic hot-dry dependence in regional summer means. Files that use it are written as schema version 3
 - **CMIP7 training data access via ESGF** using ``Cmip7MeteorDataGetter`` and the optional ``cmip7`` extra (``intake-esgf``).
     - Select ``project="CMIP7"`` in ``MeteorInterface`` data getter options; CMIP6 remains the default.
     - Support concentration-driven and emissions-driven scenario modes for monthly ``tas`` and ``pr``, selecting a consistent member and grid across training experiments.

@@ -110,6 +110,22 @@ class ScmEngineConfigurations:
                 index=np.arange(self.nystart, self.nyend + 1),
             )
 
+        # ciceroscm (>= 2.1.5) reads emissions by position from the first
+        # simulated year and rejects data that starts earlier; older versions
+        # looked them up by year. Scenario files start in 1750, so trim to
+        # nystart for runs that start later.
+        if len(self.emissions_data) and self.emissions_data.index[0] < self.nystart:
+            self.emissions_data = self.emissions_data.loc[self.nystart :]
+
+        # TODO : Possibly take this out or make more flexible
+        if self.conc_run:
+            self.concentrations_data.loc[self.emstart : self.emstart + 6].iloc[:] = (
+                self.concentrations_data.loc[self.emstart, :]
+            )
+            self.emissions_data.loc[self.emstart : self.emstart + 6].iloc[:] = (
+                self.emissions_data.loc[self.emstart, :]
+            )
+
 
 def run_single_experiment(pamset, input_h):
     """

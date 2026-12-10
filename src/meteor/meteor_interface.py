@@ -15,6 +15,8 @@ import xarray as xr
 
 from .cache_handling import CacheHandler
 from .cmip6_meteor_data_getter import Cmip6MeteorDataGetter
+from .cmip7_config import get_cmip7_scenario_mode
+from .cmip7_meteor_data_getter import Cmip7MeteorDataGetter
 from .ensemble_output import EnsembleOutput, VariableOutput
 from .geo_data_utils import (
     create_region_mask,
@@ -250,7 +252,8 @@ class MeteorInterface:
     cache_dir : str, optional
         Directory for caching trained models and data
     data_getter_kwargs : dict, optional
-        Additional arguments for Cmip6MeteorDataGetter
+        Additional arguments for the selected CMIP data getter. Set
+        ``project="CMIP7"`` to use the CMIP7 ESGF backend.
 
     Examples
     --------
@@ -315,7 +318,13 @@ class MeteorInterface:
         )
 
         # Initialize data getter
-        data_getter_kwargs = data_getter_kwargs or {}
+        data_getter_kwargs = dict(data_getter_kwargs or {})
+        project = str(data_getter_kwargs.pop("project", "CMIP6")).upper()
+        if project not in {"CMIP6", "CMIP7"}:
+            raise ValueError(
+                f"Unsupported CMIP project {project!r}; expected 'CMIP6' or 'CMIP7'."
+            )
+        self.project = project
         default_exps = ["piControl", "historical", "ssp245", "abrupt-4xCO2"]
         default_dbe = ["CMIP", "CMIP", "ScenarioMIP", "CMIP"]
 
@@ -336,18 +345,53 @@ class MeteorInterface:
             if needs_tas:
                 tabids_for_flds_to_request.append("Amon")
 
-        # Note: We explicitly enable caching for the high-level interface to provide
-        # good performance by default. Users of the low-level Cmip6MeteorDataGetter
-        # can control caching behavior directly.
-        self.data_getter = Cmip6MeteorDataGetter(
-            models=[self.model],
-            exps=data_getter_kwargs.get("exps", default_exps),
-            tabids=tabids_for_flds_to_request,
-            flds=flds_to_request,
-            dbe=data_getter_kwargs.get("dbe", default_dbe),
-            enable_cache=True,
-            cache_handler=self.cache_handler,
-        )
+        if project == "CMIP6":
+            self._cache_project = "cmip6"
+            self._control_experiment = "piControl"
+            self._historical_experiment = "historical"
+            self._future_experiment = data_getter_kwargs.get(
+                "training_scenario", "ssp245"
+            )
+            self.data_getter = Cmip6MeteorDataGetter(
+                models=[self.model],
+                exps=data_getter_kwargs.get("exps", default_exps),
+                tabids=tabids_for_flds_to_request,
+                flds=flds_to_request,
+                dbe=data_getter_kwargs.get("dbe", default_dbe),
+                enable_cache=True,
+                cache_handler=self.cache_handler,
+            )
+        else:
+            scenario_mode = data_getter_kwargs.pop("scenario_mode", "concentration")
+            unsupported_options = {
+                "tabids",
+                "exps",
+                "dbe",
+                "models",
+                "flds",
+                "enable_cache",
+                "cache_handler",
+            }.intersection(data_getter_kwargs)
+            if unsupported_options:
+                raise ValueError(
+                    "CMIP7 experiments and variables are configured by "
+                    "scenario_mode and the CMIP7 variable map, while the "
+                    "interface manages model and cache settings; unsupported "
+                    f"options: {', '.join(sorted(unsupported_options))}"
+                )
+            mode = get_cmip7_scenario_mode(scenario_mode)
+            self._cache_project = f"cmip7-{scenario_mode}"
+            self._control_experiment = mode.control
+            self._historical_experiment = mode.historical
+            self._future_experiment = mode.future
+            self.data_getter = Cmip7MeteorDataGetter(
+                models=[self.model],
+                flds=flds_to_request,
+                scenario_mode=scenario_mode,
+                enable_cache=True,
+                cache_handler=self.cache_handler,
+                **data_getter_kwargs,
+            )
 
         # Storage for trained models
         self.pattern_models = {}
@@ -477,8 +521,9 @@ class MeteorInterface:
         verbose : bool
             Print training progress messages
         """
+        project_key = self._cache_project
         cache_file = self.cache_handler.get_pattern_scaling_cache_path(
-            self.model, variable=variable
+            self.model, variable=variable, project=project_key
         )
 
         # Check cache. The variable suffix must match the name
@@ -501,14 +546,22 @@ class MeteorInterface:
                 print(f"      ⚠️  Cache miss: {info.get('message', 'No cache found')}")
 
             # Prepare training data
-            training_data = self.data_getter.prepare_pattern_scaling_training_data(
-                self.model, "ssp245"
+            if self.project == "CMIP6":
+                training_data = self.data_getter.prepare_pattern_scaling_training_data(
+                    self.model, config.get("training_scenario", "ssp245")
+                )
+            else:
+                training_data = self.data_getter.prepare_pattern_scaling_training_data(
+                    self.model
+                )
+            ssp_config = load_ssp_config(
+                self._training_forcing_scenario(config),
+                cache_dir=self._cmip7_forcing_dir(),
             )
-            ssp_config = load_ssp_config("ssp245")
 
         # Create pattern scaling model
         self.pattern_models[variable] = MeteorPatternScaling(
-            f"cmip6-{self.model}-aer-{variable}",
+            f"{project_key}-{self.model}-aer-{variable}",
             {variable: config["n_modes_pattern"]},
             None if training_data is None else lambda key: training_data[key],
             ssp_input=ssp_config,
@@ -541,7 +594,10 @@ class MeteorInterface:
         verbose : bool
             Print training progress messages
         """
-        cache_file = self.cache_handler.get_noise_model_cache_path(self.model, variable)
+        project_key = self._cache_project
+        cache_file = self.cache_handler.get_noise_model_cache_path(
+            self.model, variable, project=project_key
+        )
         parent = config.get("coupling_parent")
         if parent is not None and parent not in self.noise_models:
             raise ValueError(
@@ -580,7 +636,8 @@ class MeteorInterface:
             # This ensures noise model training uses same temperature trajectory as generation
 
             em_data, conc_data = load_emissions_concentrations_from_name(
-                training_scenario
+                self._training_forcing_scenario(config),
+                cache_dir=self._cmip7_forcing_dir(),
             )
 
             # Generate pattern prediction
@@ -601,7 +658,8 @@ class MeteorInterface:
 
             if verbose:  # pragma: no cover
                 print(
-                    f"      → Using {training_scenario} pattern prediction for training"
+                    f"      → Using {self._training_forcing_scenario(config)} pattern "
+                    "prediction for training"
                 )
                 print(
                     f"      → Temperature trajectory: {len(monthly_warming_trimmed) // 12} years"
@@ -610,7 +668,9 @@ class MeteorInterface:
             # Train noise model using data getter interface
             self.noise_models[variable] = train_noise_model_from_cmip6(
                 self.data_getter,
-                experiments=["historical", training_scenario],  # ✅ Use config scenario
+                experiments=self._training_data_experiments(
+                    variable, training_scenario
+                ),
                 model_name=self.model,
                 variable_name=variable,
                 n_modes=config["n_modes_noise"],
@@ -621,8 +681,36 @@ class MeteorInterface:
                 coupling_parent=parent_model,
                 custom_global_temp=monthly_warming_trimmed,  # ✅ Pass pattern prediction
                 cache_dir=os.path.join(self.cache_handler.cache_dir, "noise_models"),
+                baseline_experiment=self._control_experiment,
+                cache_filename_prefix=(
+                    "" if self.project == "CMIP6" else f"{self._cache_project}-"
+                ),
                 verbose=verbose,
             )
+
+    def _training_forcing_scenario(self, config):
+        """Return the scenario whose forcing matches the training data.
+
+        CMIP6 trains on historical + ``training_scenario``. CMIP7 trains on
+        the scenario mode's own future experiment, so its SCM forcing must
+        be that experiment's (``scen7-h`` / ``esm-scen7-h``), not an SSP.
+        """
+        if self.project == "CMIP7":
+            return self._future_experiment
+        return config.get("training_scenario", "ssp245")
+
+    def _cmip7_forcing_dir(self):
+        """Keep converted CMIP7 forcing under this interface's cache."""
+        return os.path.join(self.cache_handler.cache_dir, "scm_inputs", "cmip7")
+
+    def _training_data_experiments(self, variable, training_scenario=None):
+        if self.project == "CMIP7":
+            return [self._historical_experiment, self._future_experiment]
+        if training_scenario is None:
+            training_scenario = self._training_config.get(variable, {}).get(
+                "training_scenario", "ssp245"
+            )
+        return [self._historical_experiment, training_scenario]
 
     def _fit_transform(self, variable, transform_config):
         """
@@ -1314,13 +1402,15 @@ class MeteorInterface:
                 f"      → Loading CMIP6 training data for {transform_training_scenario}..."
             )
         ssp_data = self.data_getter.make_meteor_training_data_composite(
-            ["historical", transform_training_scenario], self.model, monthly=True
+            self._training_data_experiments(variable, transform_training_scenario),
+            self.model,
+            monthly=True,
         )[variable]
 
         if verbose:  # pragma: no cover
             print(f"      → Loading piControl baseline for {variable}...")
         picontrol_data = self.data_getter.make_meteor_training_data_composite(
-            ["piControl"], self.model, monthly=True
+            [self._control_experiment], self.model, monthly=True
         )[variable]
         picontrol_mean = picontrol_data.mean(dim="month")
 
@@ -2346,7 +2436,7 @@ class MeteorInterface:
             # Get piControl baseline for absolute temperature calculation
             # The timeseries data contains anomalies, we need to add baseline
             picontrol_data = self.data_getter.make_meteor_training_data(
-                "piControl", self.model, monthly=True
+                self._control_experiment, self.model, monthly=True
             )[variable]
 
             # Create single calculator instance
@@ -2533,7 +2623,7 @@ class MeteorInterface:
                 "      → Loading piControl baseline for absolute T/P reconstruction..."
             )
         picontrol = self.data_getter.make_meteor_training_data(
-            "piControl", self.model, monthly=True
+            self._control_experiment, self.model, monthly=True
         )
         # The data getter adds an 'ens' dim AND a 'month' dim; we need to
         # average over ALL non-spatial dimensions to get a pure (lat, lon) field.

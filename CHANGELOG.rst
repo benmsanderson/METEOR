@@ -27,6 +27,40 @@ The changes listed in this file are categorised as follows:
 ### Fixed
 
 - Variable length timeseries now works also when don't have "year" as time dimension.
+### Added
+
+- **CMIP7 training data access via ESGF** using ``Cmip7MeteorDataGetter`` and the optional ``cmip7`` extra (``intake-esgf``).
+    - Select ``project="CMIP7"`` in ``MeteorInterface`` data getter options; CMIP6 remains the default.
+    - Support concentration-driven and emissions-driven scenario modes for monthly ``tas`` and ``pr``, selecting a consistent member and grid across training experiments.
+    - Keep CMIP7 processed data and trained model caches separate from CMIP6 caches, and trained models separate per scenario mode.
+    - Fit CMIP7 models against the scenario's own CMIP7 forcing: ScenarioMIP emissions are downloaded on demand from Zenodo record 19243739 and converted to CICERO-SCM input (``meteor.cmip7_forcing``); ``scen7-*`` names also work as generation scenarios.
+- **GGCMI Phase 2 crop yield impacts** in ``src/meteor/impacts/ggcm/`` for emulating global gridded crop model yield responses (Franke et al., 2020)
+    - 34-term third-order polynomial emulator over CO₂, temperature, precipitation, and nitrogen inputs (``coefficients.py``)
+    - ``GgcmDownloader`` that fetches coefficient tensors on demand from Zenodo record 3592453 and caches them (``downloader.py``)
+    - Data catalog helpers for available crops and crop models (``data_catalog.py``)
+    - Bundled AgMERRA 1980-2010 climatological baseline (``baseline.py`` and ``data/*.nc4``)
+    - Crop yield emulation integrated into ``MeteorInterface`` via an ``impacts={"crop_yield": ...}`` argument, with results exposed on ``EnsembleOutput.crop_impacts``
+    - Documentation in ``docs/ggcm_crop_yield_impacts.md`` and a demo notebook ``notebooks/METEOR_CropYield_Demo.ipynb``
+- ``CacheHandler.get_subdir()`` for locating named cache subdirectories (e.g. GGCM coefficient files) alongside the standard cache structure
+- ``requests`` runtime dependency and packaging of bundled GGCM ``.nc4`` data files
+- Performance profiling harness (``scripts/profiling/run_profile.py``, ``scripts/profiling/analyze.py``) with parameterized workloads covering training and generation. Baseline numbers and optimization targets documented in ``docs/profiling_baseline.md``.
+
+### Changed
+
+- Vectorized the gridded gamma-distribution fit in ``fit_distribution_parameters_3d``. Replaced the per-gridpoint ``scipy.stats.gamma.fit`` loop with a single-shot Choi-Wette + Newton iteration on the same closed-form estimator scipy uses internally; agreement with scipy's per-gridpoint fit is at the 1e-6 relative level.
+- Threaded the gridded ``gamma.ppf`` step in ``apply_distribution_transform`` by chunking the spatial axis and dispatching to ``scipy.special.gammaincinv`` (which releases the GIL) via ``concurrent.futures``. Output is bitwise-identical to ``scipy.stats.gamma.ppf``. Thread count defaults to ``min(8, cpu_count())`` and can be overridden with the ``METEOR_GAMMA_PPF_THREADS`` environment variable (``=1`` to disable, or any positive integer); malformed values silently fall back to the default so batch scripts with a typo cannot crash METEOR at import time. Oversubscription is honoured rather than second-guessed — measured scaling is flat, not harmful, from 8 threads to 256 — but values beyond 8x the CPU count are clamped with a ``RuntimeWarning``, since one task is submitted per chunk and an unclamped typo would try to spawn that many OS threads. The thread count is additionally bounded by the number of gridpoints so no worker receives an empty chunk. Combined with the vectorized fit above, gridded generation is 3.8× faster at N=1 and 2.7× at N=5 (see ``docs/profiling_baseline.md``).
+- Vectorized the VAR autoregression in ``MeteorNoiseGenerator.generate_stochastic_pcs`` across realizations. Single-realization behavior is preserved byte-identical (existing seeded reproducibility tests unchanged). The multi-realization path draws the same shocks from the same random stream in the same order as the sequential loop, so it reproduces that loop to floating-point roundoff rather than merely matching its statistics; the only differences come from matmul reassociation (verified in ``test_generate_stochastic_pcs_batched_matches_sequential`` to ``atol=1e-10``). On ``gen_global_ts`` at N=1000 this reduces wall time from 228 s to 30 s (7.6× — see ``docs/profiling_baseline.md``).
+- Vectorized ``MeteorInterface._apply_impacts``' per-realization loop. The underlying ``DegreeDaysCalculator.calculate`` is already vectorized over the ``month`` dimension via xarray, so passing the whole ``(realization, month)`` DataArray in one call produces identical results (verified in ``test_degree_days_calculate_batches_realizations`` to ``atol=1e-9``) without the per-realization Python overhead. At N=100 this removes ~20 s from ``gen_impacts``; scales linearly in N.
+- Streamed the gridded distribution-transform path (``MeteorInterface._generate_gridded``) so peak memory is bounded by chunk size rather than by ``n_realizations``. Two-pass approach: accumulate per-month-of-year per-gridpoint moments to fit the Gaussian half of the quantile map, then reconstruct each chunk again and apply the transform per requested slice. Output is bitwise-identical to the previous full-window path (verified to ≤1e-16 relative on NorESM2-MM ``pr``). Chunk size defaults to ~5 GB per chunk and is overridable via ``METEOR_GRIDDED_CHUNK_SIZE``. In practice this lifts the previous silent OOM at ``n_realizations ≳ 8`` on a full-resolution CMIP6 grid: gridded ensembles at N=50 now complete on a 32 GB machine with peak ≈22 GB (was OOM).
+- Now possibly to send variable length temperature scaling timeseries, fixed noise generator for wrong ordering of base data dimensions
+- Ensemble output generation fixed for impact arrays of are climatology or on numpy array format rather than xarray Dataarray
+
+### Fixed
+
+- ``_load_transform_reference`` no longer shifts a historical+scenario composite that ends before ``end_year`` (e.g. ssp245 runs ending in 2099) by a year: the data getter now records each run's start year from its CF time axis (``Cmip6MeteorDataGetter.first_year``), and a composite without one is taken to start in 1850, so a short run raises instead. Degree-day impacts from ``_apply_impacts`` stay ``xr.DataArray`` with dims ``(realization, year)``, so ``EnsembleOutput.to_netcdf`` no longer labels them ``(month, year)`` for more than one realization.
+- ``Cmip6MeteorDataGetter.validate_pattern_scaling_cache`` now accepts an optional ``variable`` argument matching the per-variable suffix ``MeteorPatternScaling`` saves under (``cmip6-{model}-aer-{variable}``). Without it, a cache that ``MeteorPatternScaling.__init__`` loads successfully by filename was reported as "invalid" by the outer validator, causing ``MeteorInterface`` to run ``prepare_pattern_scaling_training_data`` (which fetches and assembles CMIP6 data over the network) on every generation call and immediately discard the result. Threading ``variable=`` through ``_train_pattern_scaling`` fixes the mismatch and eliminates the redundant work (~13–18 s per generation call in the NorESM2-MM profiling workloads).
+- Variable length timeseries now works also when don't have "year" as time dimension.
+- Fixes to generate annual and monthly gridded ensembles with unified noise and preserving more of the variance.
 
 
 [Version 1.6.0]

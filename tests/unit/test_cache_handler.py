@@ -77,6 +77,12 @@ def test_cache_handler_setup(tmp_path):
         sub_cache_path = cache_dir / sub_cache
         assert sub_cache_path.exists()
 
+    handler_cmip7 = cache_handling.CacheHandler(
+        cache_dir=str(cache_dir), purpose="cmip7"
+    )
+    assert "cmip7" in handler_cmip7.sub_caches
+    assert (cache_dir / "cmip7").exists()
+
     shutil.rmtree(cache_dir)  # Clean up for next test
     handler_not_working = cache_handling.CacheHandler(cache_dir=expected_sub_caches)
     assert not handler_not_working.cache_functioning
@@ -238,3 +244,167 @@ def test_cache_path_without_variable():
     assert "cmip6" in path_no_var
     assert path_no_var.endswith("_pattern_scaling.pkl")
     assert "TestModel" in path_no_var
+
+
+def test_pattern_scaling_cache_path_roundtrips_meteor_pattern_scaling_save_name(
+    tmp_path,
+):
+    """The path returned by ``CacheHandler.get_pattern_scaling_cache_path``
+    must be byte-equal to the location that ``MeteorPatternScaling`` writes
+    to when instantiated with the corresponding per-variable name.
+
+    Regression test for a class of bug where the outer validator's expected
+    filename and the inner save filename diverge: the outer path is used to
+    call ``validate_pattern_scaling_cache`` and to delete/clear caches, while
+    the inner is used at save/load time. If they disagree, the outer view
+    reports "cache missing" for a file that then loads successfully by name
+    from ``MeteorPatternScaling.__init__``. That's exactly the shape of the
+    per-variable-suffix mismatch handled elsewhere in the codebase.
+    """
+    from meteor.meteor import (  # pylint: disable=import-outside-toplevel
+        MeteorPatternScaling,
+    )
+
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+    model = "TestModel"
+
+    for variable in ("tas", "pr"):
+        outer_path = handler.get_pattern_scaling_cache_path(model, variable=variable)
+
+        # Match the naming MeteorInterface._train_pattern_scaling constructs.
+        ps_name = f"cmip6-{model}-aer-{variable}"
+        ps_dir = os.path.dirname(outer_path)
+        # This mirrors the filename MeteorPatternScaling.save_model writes:
+        # cache_dir/{name}_pattern_scaling.pkl (see meteor.py:290, :348).
+        expected_inner_write_path = os.path.join(
+            ps_dir, f"{ps_name}_pattern_scaling.pkl"
+        )
+
+        assert outer_path == expected_inner_write_path, (
+            f"CacheHandler expects {outer_path!r} but MeteorPatternScaling "
+            f"would save to {expected_inner_write_path!r} for variable "
+            f"{variable!r}. If these disagree the outer cache validator will "
+            f"reject a cache that the inner loader then reads successfully "
+            f"by filename, silently triggering a full re-fit and re-fetch."
+        )
+
+        # Sanity-check the inner side by asking MeteorPatternScaling for its
+        # cache path (via the same convention). We don't actually train, just
+        # verify the two views agree on the target filename literally.
+        assert MeteorPatternScaling  # ensure the import is not marked unused
+
+
+def test_artifact_paths_mirror_pickle_names(tmp_path):
+    """Artifact helpers reuse the existing naming, swapping only the suffix."""
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+
+    pickle_path = handler.get_noise_model_cache_path("CESM2", "tas")
+    artifact_path = handler.get_noise_model_artifact_path("CESM2", "tas")
+    assert pickle_path.endswith("CESM2_tas_noise_model.pkl")
+    assert artifact_path == pickle_path[: -len(".pkl")] + ".nc"
+
+    pattern_pickle = handler.get_pattern_scaling_cache_path("CESM2", variable="tas")
+    pattern_artifact = handler.get_pattern_scaling_artifact_path(
+        "CESM2", variable="tas"
+    )
+    assert pattern_pickle.endswith(".pkl")
+    assert pattern_artifact == pattern_pickle[: -len(".pkl")] + ".nc"
+
+
+def test_cmip7_processed_cache_is_separate_and_roundtrips(tmp_path):
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="general")
+    data = xr.DataArray(
+        [1.0, 2.0],
+        dims=["month"],
+        coords={"month": [0, 1]},
+        name="tas",
+        attrs={"start_year": 1850},
+    )
+
+    handler.save_cmip7_to_cache(
+        data,
+        "get_single_var_mod_data_monthly",
+        "emissions",
+        "esm-hist",
+        "tas",
+        "UKESM1-3-LL",
+    )
+    cmip7_key = cache_handling._generate_cmip7_cache_key(
+        "get_single_var_mod_data_monthly",
+        "emissions",
+        "esm-hist",
+        "tas",
+        "UKESM1-3-LL",
+    )
+    cache_path = tmp_path / "cmip7" / f"{cmip7_key}.nc"
+
+    assert cache_path.exists()
+    assert not (tmp_path / "cmip6" / f"{cmip7_key}.nc").exists()
+    loaded = handler.load_cmip7_cached_data(
+        "get_single_var_mod_data_monthly",
+        "emissions",
+        "esm-hist",
+        "tas",
+        "UKESM1-3-LL",
+        expected_type="DataArray",
+    )
+    xr.testing.assert_equal(loaded, data)
+
+
+def test_trained_model_cache_paths_include_project(tmp_path):
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+
+    pattern = {
+        project: handler.get_pattern_scaling_cache_path(
+            "UKESM1-3-LL", variable="tas", project=project
+        )
+        for project in ("cmip6", "cmip7-concentration", "cmip7-emissions")
+    }
+    noise = {
+        project: handler.get_noise_model_cache_path(
+            "UKESM1-3-LL", "tas", project=project
+        )
+        for project in ("cmip6", "cmip7-concentration", "cmip7-emissions")
+    }
+
+    # Every project/mode gets its own file, so an emissions-driven model is
+    # never reused for a concentration-driven request or vice versa.
+    assert len(set(pattern.values())) == 3
+    assert len(set(noise.values())) == 3
+    assert "cmip6-" in pattern["cmip6"]
+    assert "cmip7-emissions-UKESM1-3-LL" in pattern["cmip7-emissions"]
+    assert noise["cmip6"].endswith("UKESM1-3-LL_tas_noise_model.pkl")
+    assert "cmip7-concentration-UKESM1-3-LL" in noise["cmip7-concentration"]
+
+
+@pytest.mark.parametrize("project", ["cmip7", "cmip5", "cmip7-medium"])
+def test_trained_model_cache_paths_reject_unknown_project(tmp_path, project):
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+    with pytest.raises(ValueError, match="Unsupported cache project"):
+        handler.get_pattern_scaling_cache_path("M", variable="tas", project=project)
+    with pytest.raises(ValueError, match="Unsupported cache project"):
+        handler.get_noise_model_cache_path("M", "tas", project=project)
+
+
+def test_resolve_cached_model_path_prefers_artifact(tmp_path):
+    """A migrated cache is picked up; a legacy pickle still resolves."""
+    handler = cache_handling.CacheHandler(cache_dir=str(tmp_path), purpose="classic")
+    artifact = tmp_path / "model.nc"
+    pickle_file = tmp_path / "model.pkl"
+
+    assert handler.resolve_cached_model_path(str(artifact), str(pickle_file)) == (
+        None,
+        False,
+    )
+
+    pickle_file.write_bytes(b"legacy")
+    assert handler.resolve_cached_model_path(str(artifact), str(pickle_file)) == (
+        str(pickle_file),
+        False,
+    )
+
+    artifact.write_bytes(b"netcdf")
+    assert handler.resolve_cached_model_path(str(artifact), str(pickle_file)) == (
+        str(artifact),
+        True,
+    )

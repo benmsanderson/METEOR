@@ -7,6 +7,8 @@ __pycache__
 cache/
 data/
 fastmip_env/
+cache_profile/
+scripts/profiling/results/
 
 #Tempfiles
 *~

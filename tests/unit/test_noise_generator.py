@@ -247,6 +247,105 @@ def test_complex_scenarios():
     assert point_real.shape == (len(test_trajectory),)
 
 
+def _build_small_fitted_generator(n_modes=3, n_years=25, n_lat=5, n_lon=6, seed=0):
+    """Build a MeteorNoiseGenerator fitted on tiny synthetic data.
+
+    Returns the fitted generator plus a temperature trajectory of the same
+    length as the fitted time dimension so tests can call `generate_*`
+    methods without shape mismatches.
+    """
+    rng = np.random.default_rng(seed)
+    n_time = n_years * 12
+    lats = np.linspace(-80, 80, n_lat)
+    lons = np.linspace(-170, 170, n_lon)
+    ens = np.array([1])
+
+    time = np.arange(n_time)
+    seasonal = 5.0 * np.sin(2 * np.pi * time / 12.0)
+    trend = 0.005 * time
+    global_signal = seasonal + trend  # shape (n_time,)
+    spatial = 0.1 * lats[None, :, None] + 0.05 * lons[None, None, :]
+    tas_data = (
+        global_signal[:, None, None]
+        + spatial
+        + 0.5 * rng.standard_normal((n_time, n_lat, n_lon))
+    )[
+        ..., None
+    ]  # add ens axis
+
+    tas_da = xr.DataArray(
+        tas_data,
+        coords={"month": time, "lat": lats, "lon": lons, "ens": ens},
+        dims=["month", "lat", "lon", "ens"],
+        name="tas",
+    )
+    ds = xr.Dataset({"tas": tas_da})
+
+    generator = noise_generator.MeteorNoiseGenerator(n_modes=n_modes)
+    generator.fit(ds, "tas")
+    trajectory = global_signal
+    return generator, trajectory
+
+
+def test_generate_stochastic_pcs_batched_matches_sequential():
+    """Batched multi-realization VAR simulation must be statistically
+    equivalent to running the single-realization loop N times.
+
+    Because the batched path draws (N, T, n_modes) standard normals in one
+    call while the sequential path draws (T, n_modes) per realization, the
+    two paths consume identical amounts of random state in the same order;
+    outputs are therefore expected to agree to machine precision, not merely
+    in statistical moments.
+    """
+    generator, trajectory = _build_small_fitted_generator(n_modes=3, n_years=25)
+    n_realizations = 20
+
+    # Sequential: repeat the private single-realization path with a fresh
+    # seed matched to the batched call below.
+    np.random.seed(1234)
+    time = np.arange(len(trajectory))
+    X = generator._create_harmonic_features(time, trajectory)
+    X_exog = generator._extract_exog_variables(X)
+    n_time = len(trajectory)
+    sequential = np.stack(
+        [
+            generator._generate_stochastic_pcs(X_exog, n_time)
+            for _ in range(n_realizations)
+        ]
+    )
+
+    # Batched
+    np.random.seed(1234)
+    batched = generator._generate_stochastic_pcs_batched(X_exog, n_time, n_realizations)
+
+    assert batched.shape == (n_realizations, n_time, generator.n_modes)
+    assert sequential.shape == batched.shape
+
+    # Machine-precision agreement across realizations
+    np.testing.assert_allclose(
+        batched,
+        sequential,
+        rtol=0,
+        atol=1e-10,
+        err_msg="Batched VAR sim diverged from sequential path.",
+    )
+
+
+def test_generate_stochastic_pcs_public_batched_route():
+    """The public `generate_stochastic_pcs` should route n_realizations>1
+    through the batched path and return (n_realizations, n_time, n_modes).
+    """
+    generator, trajectory = _build_small_fitted_generator(n_modes=3, n_years=25)
+    out = generator.generate_stochastic_pcs(trajectory, n_realizations=5, random_seed=7)
+    assert out.shape == (5, len(trajectory), generator.n_modes)
+
+    # Single-realization path unchanged: 2-D output, reproducible under seed.
+    a = generator.generate_stochastic_pcs(trajectory, n_realizations=1, random_seed=7)
+    b = generator.generate_stochastic_pcs(trajectory, n_realizations=1, random_seed=7)
+    assert a.shape == (len(trajectory), generator.n_modes)
+    np.testing.assert_array_equal(a, b)
+
+
 def test_meteor_noise_generator_error_conditions():
     """Test error conditions to improve coverage."""
     generator = noise_generator.MeteorNoiseGenerator()
@@ -607,3 +706,98 @@ def test_eof_weights_survive_save_load(tmp_path):
         traj, region="global", n_realizations=1, random_seed=7, return_numpy=True
     )
     assert np.allclose(a, b)
+
+
+def _save_tiny_model(tmp_path, use_exog, weight_eofs, name="m.pkl"):
+    """
+    Fit and save a minimal noise model with a given configuration.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Destination directory.
+    use_exog : str
+        Exogenous-variable setting to fit with.
+    weight_eofs : bool
+        EOF area-weighting flag to fit with.
+    name : str
+        Filename to write.
+
+    Returns
+    -------
+    str
+        Path to the saved pickle.
+    """
+    time = np.arange(120)
+    lats = np.linspace(-80, 80, 5)
+    lons = np.linspace(0, 300, 6)
+    rng = np.random.default_rng(4)
+    data = np.zeros((len(time), len(lats), len(lons), 1))
+    for i, t in enumerate(time):
+        data[i, :, :, 0] = 5 * np.sin(2 * np.pi * t / 12) + rng.normal(0, 0.3, (5, 6))
+    ds = xr.Dataset(
+        {
+            "tas": xr.DataArray(
+                data,
+                coords={"month": time, "lat": lats, "lon": lons, "ens": np.array([1])},
+                dims=["month", "lat", "lon", "ens"],
+            )
+        }
+    )
+    model = MeteorNoiseGenerator(
+        n_modes=3, lag_order=2, use_exog=use_exog, weight_eofs=weight_eofs
+    )
+    model.fit(ds, "tas")
+    path = str(tmp_path / name)
+    model.save_model(path)
+    return path
+
+
+def test_validate_cache_rejects_use_exog_mismatch(tmp_path):
+    """A cache fitted with different exogenous settings is not interchangeable."""
+    path = _save_tiny_model(tmp_path, use_exog="all", weight_eofs=True)
+
+    is_valid, _, info = noise_generator.validate_noise_model_cache(
+        path, "tas", n_modes=3, lag_order=2, use_exog="none"
+    )
+    assert is_valid is False
+    assert "use_exog mismatch" in info["message"]
+    assert info["found"]["use_exog"] == "all"
+
+    is_valid, model, _ = noise_generator.validate_noise_model_cache(
+        path, "tas", n_modes=3, lag_order=2, use_exog="all"
+    )
+    assert is_valid is True
+    assert model is not None
+
+
+def test_validate_cache_rejects_weight_eofs_mismatch(tmp_path):
+    """The weighted and unweighted EOF bases are different models."""
+    path = _save_tiny_model(tmp_path, use_exog="none", weight_eofs=False)
+
+    is_valid, _, info = noise_generator.validate_noise_model_cache(
+        path, "tas", n_modes=3, lag_order=2, weight_eofs=True
+    )
+    assert is_valid is False
+    assert "weight_eofs mismatch" in info["message"]
+    assert info["found"]["weight_eofs"] is False
+
+    is_valid, _, _ = noise_generator.validate_noise_model_cache(
+        path, "tas", n_modes=3, lag_order=2, weight_eofs=False
+    )
+    assert is_valid is True
+
+
+def test_validate_cache_skips_new_checks_by_default(tmp_path):
+    """Callers that do not track the settings keep their previous behaviour."""
+    path = _save_tiny_model(tmp_path, use_exog="all", weight_eofs=False)
+
+    is_valid, _, info = noise_generator.validate_noise_model_cache(
+        path, "tas", n_modes=3, lag_order=2
+    )
+    assert is_valid is True
+    # Reported for diagnostics even when not enforced.
+    assert info["found"]["use_exog"] == "all"
+    assert info["found"]["weight_eofs"] is False
+    assert info["expected"]["use_exog"] is None
+    assert info["expected"]["weight_eofs"] is None

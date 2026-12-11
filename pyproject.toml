@@ -2,6 +2,9 @@
 requires = ["setuptools", "setuptools-scm"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.package-data]
+meteor = ["impacts/ggcm/data/*.nc4"]
+
 [project]
 name = "meteor"
 authors = [
@@ -30,7 +33,7 @@ dependencies = [
     "scipy",
     "numpy>=1.23",
     "pandas",
-    "xarray",
+    "xarray<2026.9",  # 2026.9 requires zarr>=3 for zarr I/O; zarr is pinned <3 below
     "netcdf4",
     "h5netcdf",
     "zarr<3",
@@ -41,9 +44,11 @@ dependencies = [
     "scikit-learn",
     "statsmodels",
     "regionmask",
+    "requests",
 ]
 
 [project.optional-dependencies]
+cmip7 = ["intake-esgf", "pyarrow"]
 notebooks = [
     "ipywidgets",
     "notebook",
@@ -73,7 +78,7 @@ dev = [
         "pydocstyle[toml]",
         "pylint>=2.4.4",
         "ruff==0.8.6",
-    'meteor[deploy,notebooks,tests,docs]'
+    'meteor[deploy,notebooks,tests,docs,cmip7]'
 ]
 
 [tool.setuptools_scm]
@@ -110,6 +115,14 @@ multi_line_output = 3
 skip = [
     "versioneer.py", 
     "src/meteor/_version.py",
+]
+
+[tool.black]
+target-version = ["py312"]
+
+[tool.pytest.ini_options]
+markers = [
+    "network: requires live access to external data services",
 ]
 
 # ... other project metadata fields as listed in:

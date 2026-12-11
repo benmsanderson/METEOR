@@ -8,6 +8,6 @@
 
 module purge
 module load Anaconda3/2023.09-0
-source deactivate
+eval "$(conda shell.bash hook)"
 conda deactivate
 conda activate /div/no-backup-nac/users/maurad/METEOR/fastmip_env/

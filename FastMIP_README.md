@@ -9,9 +9,9 @@ April 2026 by Maura Dewey (maura.dewey@cicero.oslo.no)
 
 	2. Create FastMIP specific output files. This is done with a conda env fastmip_env
 		a. setup modules, deactivate METEOR venv, and activate conda environment with: "FastMIP_env_setup.sh"
-		b. cd to scripts folder and create FastMIP specific output files with: "python FastMIP_phase2_makeoutput.py"
+		b. cd to scripts folder and create FastMIP specific output files with: "python FastMIP_phase2_makeoutput.py". There are a couple of specific settings in this script, depending on what kind of output you want to make (ie. annual vs monthly, optional MESMER landmask, define quantiles, define scenarios, etc.)
 		c. disconnect from the tmux session and let it run (takes a couple hours). 
-		d. Once the output is done, update netCDF attributes with: "python FastMIP_phase2_attrs.py"
+		d. Once the output is done, update netCDF attributes with: "python FastMIP_phase2_attrs.py fair_subset_pickle output_filelist final_suffix"
 
 	3. Create plots 
 		The notebook FastMIP_phase2_plots.ipynb will create all the plots from the Fastmip phase2 example notebook (https://github.com/sarasita/fastMIP/blob/main/requested_output/tour_through_requested_output.ipynb) with METEOR results. 

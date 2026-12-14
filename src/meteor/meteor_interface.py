@@ -636,38 +636,11 @@ class MeteorInterface:
             # ✅ Get training scenario from config
             training_scenario = config.get("training_scenario", "ssp245")
 
-            # ✅ Generate pattern scaling prediction for custom_global_temp
-            # This ensures noise model training uses same temperature trajectory as generation
-
             em_data, conc_data = load_emissions_concentrations_from_name(
                 self._training_forcing_scenario(config),
                 cache_dir=self._cmip7_forcing_dir(),
             )
-
-            # Generate pattern prediction
             pattern_model = self.pattern_models[variable]
-            climate_prediction = pattern_model.predict_from_combined_experiment(
-                em_data, conc_data, [variable]
-            )
-            annual_prediction = climate_prediction[variable]
-
-            # Convert to monthly
-            monthly_prediction = pattern_model.to_monthly(
-                annual_prediction, start_year=0
-            )
-            monthly_warming = global_mean(monthly_prediction).values
-
-            # Trim first 100 years (spin-up) to match working notebook
-            monthly_warming_trimmed = monthly_warming[1200:]  # 100 years * 12 months
-
-            if verbose:  # pragma: no cover
-                print(
-                    f"      → Using {self._training_forcing_scenario(config)} pattern "
-                    "prediction for training"
-                )
-                print(
-                    f"      → Temperature trajectory: {len(monthly_warming_trimmed) // 12} years"
-                )
 
             # Train noise model using data getter interface
             self.noise_models[variable] = train_noise_model_from_cmip6(
@@ -681,7 +654,9 @@ class MeteorInterface:
                 lag_order=config["lag_order"],
                 use_exog=config["use_exog"],
                 weight_eofs=config.get("weight_eofs", True),
-                custom_global_temp=monthly_warming_trimmed,  # ✅ Pass pattern prediction
+                pattern_model=pattern_model,
+                pattern_emissions=em_data,
+                pattern_concentrations=conc_data,
                 cache_dir=os.path.join(self.cache_handler.cache_dir, "noise_models"),
                 baseline_experiment=self._control_experiment,
                 cache_filename_prefix=(

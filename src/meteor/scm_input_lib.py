@@ -93,8 +93,9 @@ def load_emissions_concentrations_from_name(scenario_name, cache_dir=None):
         # 1850; those years are scenario-independent, so the packaged SSP2-4.5
         # concentrations serve every CMIP7 scenario.
         em_file = cmip7_emissions_file(scenario_name, cache_dir=cache_dir)
+        nyend = int(pd.read_csv(em_file, sep=r"\s+")["Component"].values[-1])
         conc_file = os.path.join(cscm_data_dir, "ssp245_conc_RCMIP.txt")
-        ih = input_handler.InputHandler({})
+        ih = input_handler.InputHandler({"nyend": nyend})
         return ih.read_emissions(em_file), input_handler.read_inputfile(conc_file)
     conc_file = os.path.join(cscm_data_dir, f"{scenario_name}_conc_RCMIP.txt")
     if not os.path.exists(conc_file):

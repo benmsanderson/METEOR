@@ -845,6 +845,9 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
                 monthly=monthly,
             )
             if cached_data is not None:
+                if exps and exps[0] == "historical":
+                    for field in self.flds:
+                        cached_data[field].attrs.setdefault("start_year", 1850)
                 return cached_data
 
         # Original logic - TODO: Add support for cutting forward.
@@ -855,15 +858,20 @@ class Cmip6MeteorDataGetter:  # pylint: disable=too-many-instance-attributes
             else self.get_single_var_mod_data_yearmean
         )
         for fld in self.flds:
-            fld_values.append(
-                stitch_experiment_dataarrays(
-                    exps,
-                    [loader(exp, fld, model) for exp in exps],
-                    overlap=overlap,
-                    monthly=monthly,
-                    long_future_prefix="ssp",
-                )
+            experiment_values = [loader(exp, fld, model) for exp in exps]
+            composite = stitch_experiment_dataarrays(
+                exps,
+                experiment_values,
+                overlap=overlap,
+                monthly=monthly,
+                long_future_prefix="ssp",
             )
+            start_year = experiment_values[0].attrs.get("start_year")
+            if start_year is None and exps[0] == "historical":
+                start_year = 1850
+            if start_year is not None:
+                composite.attrs["start_year"] = int(start_year)
+            fld_values.append(composite)
 
         result = make_xarray_with_correct_dims(self.flds, fld_values)
 

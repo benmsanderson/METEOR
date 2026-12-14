@@ -446,7 +446,9 @@ def test_cache():
             {},
         )
         mock_validate_noise.return_value = (False, None, {})
-        mock_load_emissions.return_value = ("em", "conc")
+        em_data = pd.DataFrame(index=pd.RangeIndex(1750, 2101))
+        conc_data = pd.DataFrame(index=pd.RangeIndex(1750, 2101))
+        mock_load_emissions.return_value = (em_data, conc_data)
 
         interface = MeteorInterface(
             model="TestModel", variables=["tas"], cache_dir="/tmp/test"
@@ -486,7 +488,10 @@ def test_cache():
         mock_train_noise.assert_called_once()
         _, noise_kwargs = mock_train_noise.call_args
         assert noise_kwargs["experiments"] == ["historical", "ssp370"]
-        assert len(noise_kwargs["custom_global_temp"]) == 1200
+        assert "custom_global_temp" not in noise_kwargs
+        assert noise_kwargs["pattern_model"] is interface.pattern_models["tas"]
+        assert noise_kwargs["pattern_emissions"] is em_data
+        assert noise_kwargs["pattern_concentrations"] is conc_data
 
 
 def test_generate_requires_training(interface_factory):

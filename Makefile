@@ -47,7 +47,7 @@ format-checks: $(VENV_DIR)  ## run all the checks
 		echo "\n\n=== ruff ==="; $(VENV_DIR)/bin/ruff check src tests || echo "--- ruff failed ---" >&2; \
 		echo "\n\n=== isort ==="; $(VENV_DIR)/bin/isort --check-only --quiet src tests || echo "--- isort failed ---" >&2; \
 		echo "\n\n=== pydocstyle ==="; $(VENV_DIR)/bin/pydocstyle src || echo "--- pydocstyle failed ---" >&2; \
-		echo "\n\n=== pylint ==="; $(VENV_DIR)/bin/pylint src || echo "--- pylint failed ---" >&2; \
+		echo "\n\n=== pylint ==="; $(VENV_DIR)/bin/pylint  src --init-hook='import sys; sys.setrecursionlimit(2000)' || echo "--- pylint failed ---" >&2; \
 		echo
 
 
@@ -104,9 +104,9 @@ test-install: $(VENV_DIR)  ## test installing works
 virtual-environment: $(VENV_DIR)  ## update venv, create a new venv if it doesn't exist make
 	echo "If you want this to be rerun, run make clean first"
 #$(VENV_DIR): setup.py setup.cfg
-	[ -d $(VENV_DIR) ] || $$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3.10 || python3) -m venv $(VENV_DIR)
+	[ -d $(VENV_DIR) ] || $$(command -v python3.13 || command -v python3.12 ) -m venv $(VENV_DIR)
 	$(VENV_DIR)/bin/pip install --upgrade pip wheel
-	$(VENV_DIR)/bin/pip install -e .[dev]
+	$(VENV_DIR)/bin/pip install -e .[dev] 
 	##Comment out $(VENV_DIR)/bin/jupyter nbextension enable --py widgetsnbextension
 
 
@@ -114,7 +114,7 @@ virtual-environment: $(VENV_DIR)  ## update venv, create a new venv if it doesn'
 clean: $(VENV_DIR)
 	touch pyproject.toml
 first-venv: ## create a new virtual environment for the very first repo setup
-	$$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3.10 || python3) -m venv $(VENV_DIR)
+	$$(command -v python3.13 || command -v python3.12) -m venv $(VENV_DIR)
 
 	$(VENV_DIR)/bin/pip install --upgrade pip
 	$(VENV_DIR)/bin/pip install versioneer

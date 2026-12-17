@@ -93,8 +93,9 @@ def load_emissions_concentrations_from_name(scenario_name, cache_dir=None):
         # 1850; those years are scenario-independent, so the packaged SSP2-4.5
         # concentrations serve every CMIP7 scenario.
         em_file = cmip7_emissions_file(scenario_name, cache_dir=cache_dir)
+        nyend = int(pd.read_csv(em_file, sep=r"\s+")["Component"].values[-1])
         conc_file = os.path.join(cscm_data_dir, "ssp245_conc_RCMIP.txt")
-        ih = input_handler.InputHandler({})
+        ih = input_handler.InputHandler({"nyend": nyend})
         return ih.read_emissions(em_file), input_handler.read_inputfile(conc_file)
     conc_file = os.path.join(cscm_data_dir, f"{scenario_name}_conc_RCMIP.txt")
     if not os.path.exists(conc_file):
@@ -109,15 +110,15 @@ def load_emissions_concentrations_from_name(scenario_name, cache_dir=None):
             f"Emission file not found: {em_file}\n"
             f"Available scenarios should be in: {cscm_data_dir}"
         )
-    ih = input_handler.InputHandler({})
-    conc_data = input_handler.read_inputfile(conc_file)
-    em_data = ih.read_emissions(em_file)
-    return em_data, conc_data
+    return load_emissions_concentrations(em_file, conc_file)
 
 
 def load_emissions_concentrations(emissions_spec, concentrations_spec, verbose=False):
     """
     Load emissions and concentrations from files or DataFrames.
+
+    File inputs retain all available years. Emissions files use the CICERO-SCM
+    ``CO2_FF`` and ``CO2_AFOLU`` column names; DataFrames are passed through.
 
     Parameters
     ----------
@@ -139,11 +140,9 @@ def load_emissions_concentrations(emissions_spec, concentrations_spec, verbose=F
         if verbose:
             print("      → Using provided emissions DataFrame")
     elif isinstance(emissions_spec, str):
-        # TODO: Consider allowing optional keyword args to be sent for input_handler
-        # as current input handler with no arguments cuts the emissions data to
-        # 1750-2100-range if no other nyend and nystart arguments are given.
-        ih = input_handler.InputHandler({})
-        em_data = ih.read_emissions(emissions_spec)
+        em_data = input_handler.read_inputfile(emissions_spec).rename(
+            columns={"CO2": "CO2_FF", "CO2.1": "CO2_AFOLU"}
+        )
         if verbose:
             print(f"      → Loaded emissions from {os.path.basename(emissions_spec)}")
     else:

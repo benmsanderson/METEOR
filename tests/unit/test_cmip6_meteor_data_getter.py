@@ -935,6 +935,8 @@ def test_make_meteor_training_data_composite_stitches_historical_and_ssp_contigu
         "composite year axis is not strictly contiguous: "
         f"unique diff values {sorted(set(diffs.tolist()))}"
     )
+    assert composite["tas"].attrs["start_year"] == 1850
+    assert composite["pr"].attrs["start_year"] == 1850
 
     # Fields promised by the getter must all round-trip.
     for fld in ("tas", "pr"):

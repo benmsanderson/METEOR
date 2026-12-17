@@ -1,7 +1,9 @@
 import os
 
 import numpy as np
+import pytest
 import xarray as xr
+from ciceroscm import input_handler
 
 from meteor.ensemble_output import EnsembleOutput, VariableOutput
 from meteor.meteor_interface import MeteorInterface
@@ -207,3 +209,85 @@ def test_meteor_interface_integration_tas(test_data_dir):
     )
     assert np.allclose(pred_scaled, ann_mean_scaled, atol=0.5)
     assert not np.allclose(ann_mean_scaled, ann_mean_unscaled, atol=1.2)
+
+    emissions = input_handler.read_inputfile(
+        os.path.join(test_data_dir, "rcp85_em_RCMIP.txt")
+    ).rename(columns={"CO2": "CO2_FF", "CO2.1": "CO2_AFOLU"})
+    concentrations = input_handler.read_inputfile(
+        os.path.join(test_data_dir, "rcp85_conc_RCMIP.txt")
+    )
+    scenario = {"emissions": emissions, "concentrations": concentrations}
+    extended = meteor.generate_ensemble_outputs(
+        scenario=scenario,
+        start_year=2100,
+        end_year=2102,
+        timeseries=["global"],
+        gridded={"annual": [2101]},
+        include_noise=False,
+        conc_run=True,
+        emstart=2200,
+        verbose=False,
+    )
+    assert extended.metadata["year_range"] == "2100-2102"
+    assert extended["tas"].timeseries["global"].shape == (1, 36)
+    assert extended["tas"].gridded["annual"][2101].shape == (1, 3, 3)
+
+    file_scenario = {
+        "emissions": os.path.join(test_data_dir, "rcp85_em_RCMIP.txt"),
+        "concentrations": os.path.join(test_data_dir, "rcp85_conc_RCMIP.txt"),
+    }
+    extended_from_file = meteor.generate_ensemble_outputs(
+        scenario=file_scenario,
+        start_year=2100,
+        end_year=2102,
+        timeseries=["global"],
+        gridded={"annual": [2101]},
+        include_noise=False,
+        conc_run=True,
+        emstart=2200,
+        verbose=False,
+    )
+    np.testing.assert_allclose(
+        extended_from_file["tas"].timeseries["global"],
+        extended["tas"].timeseries["global"],
+    )
+    xr.testing.assert_allclose(
+        extended_from_file["tas"].gridded["annual"][2101],
+        extended["tas"].gridded["annual"][2101],
+    )
+
+    historical_results = []
+    for scenario_input in (scenario, file_scenario):
+        result = meteor.generate_ensemble_outputs(
+            scenario=scenario_input,
+            start_year=2000,
+            end_year=2002,
+            timeseries=["global"],
+            include_noise=False,
+            verbose=False,
+        )
+        historical_results.append(result["tas"].timeseries["global"])
+    np.testing.assert_allclose(*historical_results)
+
+    bundled = meteor.generate_ensemble_outputs(
+        scenario="ssp245",
+        start_year=2100,
+        end_year=2102,
+        timeseries=["global"],
+        include_noise=False,
+        verbose=False,
+    )
+    assert bundled["tas"].timeseries["global"].shape == (1, 36)
+
+    with pytest.raises(ValueError, match="emissions_data.*2101"):
+        meteor.generate_ensemble_outputs(
+            scenario={
+                "emissions": emissions.loc[:2100],
+                "concentrations": concentrations,
+            },
+            start_year=2100,
+            end_year=2102,
+            timeseries=["global"],
+            include_noise=False,
+            verbose=False,
+        )

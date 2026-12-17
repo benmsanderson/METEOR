@@ -2,8 +2,10 @@
 
 import os
 import tempfile
+from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -541,6 +543,49 @@ def test_custom_global_temp_validation_error():
 
     with pytest.raises(ValueError, match="custom_global_temp length"):
         generator.fit(dataset, "tas", custom_global_temp=wrong_length_temp)
+
+
+def test_noise_training_derives_pattern_temperature_after_loading_composite():
+    monthly_data = xr.Dataset(
+        {
+            "tas": xr.DataArray(
+                np.zeros((24, 2, 2)),
+                dims=["month", "lat", "lon"],
+                attrs={"start_year": 1850},
+            )
+        }
+    )
+    data_getter = MagicMock()
+    data_getter.make_meteor_training_data_composite.return_value = monthly_data
+    pattern_model = MagicMock()
+    pattern_model.predict_from_combined_experiment.return_value = {
+        "tas": xr.DataArray(np.zeros(102), dims=["time"])
+    }
+    monthly_values = np.repeat(np.arange(1224), 4).reshape(1224, 2, 2)
+    pattern_model.to_monthly.return_value = xr.DataArray(
+        monthly_values,
+        dims=["month", "lat", "lon"],
+        coords={"lat": [-45, 45], "lon": [0, 180]},
+    )
+    emissions = pd.DataFrame(index=pd.RangeIndex(1750, 2501))
+    concentrations = pd.DataFrame(index=pd.RangeIndex(1750, 2501))
+
+    with patch.object(MeteorNoiseGenerator, "fit") as fit:
+        noise_generator.train_noise_model_from_cmip6(
+            data_getter,
+            ["historical", "scen7-h"],
+            "Model",
+            "tas",
+            pattern_model=pattern_model,
+            pattern_emissions=emissions,
+            pattern_concentrations=concentrations,
+            use_picontrol_baseline=False,
+        )
+
+    prediction_kwargs = pattern_model.predict_from_combined_experiment.call_args.kwargs
+    assert prediction_kwargs == {"nystart": 1750, "nyend": 1851}
+    custom_temperature = fit.call_args.kwargs["custom_global_temp"]
+    np.testing.assert_array_equal(custom_temperature, np.arange(1200, 1224))
 
 
 def test_variable_not_found_validation_error():

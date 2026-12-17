@@ -1472,6 +1472,9 @@ def train_noise_model_from_cmip6(
     lag_order=2,
     cache_dir=None,
     custom_global_temp=None,
+    pattern_model=None,
+    pattern_emissions=None,
+    pattern_concentrations=None,
     use_picontrol_baseline=True,
     save_diagnostics=False,
     use_exog="none",
@@ -1507,6 +1510,14 @@ def train_noise_model_from_cmip6(
         instead of computing from the variable data. Must have same length as
         the monthly data time dimension. Useful when you want to use a specific
         temperature trajectory (e.g., from a different variable or processing).
+    pattern_model : MeteorPatternScaling, optional
+        Pattern model used to derive global temperature after the training
+        composite has established the required calendar period. Must be
+        supplied with ``pattern_emissions`` and ``pattern_concentrations``.
+    pattern_emissions : pandas.DataFrame, optional
+        Emissions used by ``pattern_model`` to derive training temperature.
+    pattern_concentrations : pandas.DataFrame, optional
+        Concentrations used by ``pattern_model`` to derive training temperature.
     use_picontrol_baseline : bool, default True
         Whether to use piControl data as baseline for temperature anomalies.
         This ensures consistency with pattern scaling.
@@ -1548,10 +1559,62 @@ def train_noise_model_from_cmip6(
     >>> # Generate realizations
     >>> realizations = noise_model.generate_realization(temp_trajectory)
     """
-    # Get monthly training data
+    pattern_inputs = (
+        pattern_model,
+        pattern_emissions,
+        pattern_concentrations,
+    )
+    supplied_pattern_inputs = sum(value is not None for value in pattern_inputs)
+    if supplied_pattern_inputs not in {0, 3}:
+        raise ValueError(
+            "pattern_model, pattern_emissions, and pattern_concentrations "
+            "must be supplied together"
+        )
+    if supplied_pattern_inputs == 3:
+        if custom_global_temp is not None:
+            raise ValueError(
+                "Provide either custom_global_temp or pattern-model inputs, " "not both"
+            )
     monthly_data = data_getter.make_meteor_training_data_composite(
         experiments, model_name, monthly=True
     )
+    # print(monthly_data)
+    if supplied_pattern_inputs == 3:
+        start_year = monthly_data[variable_name].attrs.get("start_year")
+        if start_year is None:
+            raise ValueError(
+                "Training data must provide a start_year attribute to align "
+                "pattern-derived global temperature"
+            )
+        start_year = int(start_year)
+        n_months = monthly_data.sizes["month"]
+        n_years = (n_months + 11) // 12
+        end_year = start_year + n_years - 1
+        nystart = int(pattern_emissions.index[0])
+        if start_year < nystart:
+            raise ValueError(
+                f"Training data starts in {start_year}, before the SCM forcing "
+                f"starts in {nystart}"
+            )
+        climate_prediction = pattern_model.predict_from_combined_experiment(
+            pattern_emissions,
+            pattern_concentrations,
+            [variable_name],
+            nystart=nystart,
+            nyend=end_year,
+        )
+        monthly_prediction = pattern_model.to_monthly(
+            climate_prediction[variable_name], start_year=nystart
+        )
+        monthly_warming = global_mean(monthly_prediction).values
+        start_month = (start_year - nystart) * 12
+        custom_global_temp = monthly_warming[start_month : start_month + n_months]
+        if len(custom_global_temp) != n_months:
+            raise ValueError(
+                "Pattern prediction does not cover the complete noise-model "
+                f"training period: expected {n_months} months, got "
+                f"{len(custom_global_temp)}"
+            )
 
     # Get piControl baseline if requested
     picontrol_baseline = None

@@ -3,6 +3,7 @@
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -451,3 +452,56 @@ def test_error_handling_in_meteor_pattern_scaling_init():
         MeteorPatternScaling(
             "miss_exp_list", patternflds=["pr"], get_training_file_from_exp="Hello"
         )
+
+
+@pytest.mark.parametrize(
+    "emissions_end,concentrations_end,settings,expected_years",
+    [
+        (2050, 2070, {}, (1750, 1850, 2050)),
+        (2120, 2120, {}, (1750, 1850, 2100)),
+        (2120, 2120, {"nyend": 2120}, (1750, 1850, 2120)),
+        (2120, 2120, {"nystart": 1900}, (1900, 2000, 2100)),
+        (2120, 2120, {"emstart": 2200}, (1750, 2200, 2100)),
+    ],
+)
+def test_combined_prediction_resolves_scm_years(
+    emissions_end, concentrations_end, settings, expected_years
+):
+    model = MeteorPatternScaling.__new__(MeteorPatternScaling)
+    model.exp_list = ["base", "co2x2"]
+    model._predict_combined_experiment_from_forcer_series = Mock(return_value={})
+    emissions = pd.DataFrame(index=np.arange(1750, emissions_end + 1))
+    concentrations = pd.DataFrame(index=np.arange(1750, concentrations_end + 1))
+
+    with patch("meteor.meteor.scm_forcer_engine.ScmEngineForPatternScaling") as engine:
+        model.predict_from_combined_experiment(
+            emissions, concentrations, ["tas"], True, True, **settings
+        )
+
+    cfg = engine.call_args.args[0]
+    assert (cfg["nystart"], cfg["emstart"], cfg["nyend"]) == expected_years
+    assert cfg["conc_run"] is True
+    model._predict_combined_experiment_from_forcer_series.assert_called_once_with(
+        engine.return_value.run_and_return_per_forcer_results.return_value,
+        ["tas"],
+        expected_years[0],
+        return_patterns_per_mode=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "years,match",
+    [
+        ([], "at least one year"),
+        (["2000", "2001"], "integer year index"),
+        ([2000, 2000], "unique and increasing"),
+        ([2001, 2000], "unique and increasing"),
+    ],
+)
+def test_combined_prediction_rejects_invalid_input_year_index(years, match):
+    model = MeteorPatternScaling.__new__(MeteorPatternScaling)
+    emissions = pd.DataFrame(index=years)
+    concentrations = pd.DataFrame(index=[2000, 2001])
+
+    with pytest.raises(ValueError, match=rf"emissions_data.*{match}"):
+        model.predict_from_combined_experiment(emissions, concentrations, ["tas"])

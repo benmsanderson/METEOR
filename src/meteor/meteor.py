@@ -120,7 +120,7 @@ def read_training_data(get_training_data, exp_list, from_file=True):
         if not i:
             dac = tmp
         else:
-            dac = xr.concat([dac, tmp], "expt")
+            dac = xr.concat([dac, tmp], "expt", join="outer")
     dac = dac.assign_coords({"expt": exp_list})
     ctrl = exp_list.index("base")
     varis = dac.data_vars
@@ -492,6 +492,10 @@ class MeteorPatternScaling:
         flds,
         conc_run=False,
         return_patterns_per_mode=False,
+        *,
+        nystart=None,
+        emstart=None,
+        nyend=None,
     ):  # pylint: disable=too-many-arguments, too-many-positional-arguments
         """
         Predict the combined patterns for given flds for the given emissions and concentrations
@@ -509,20 +513,38 @@ class MeteorPatternScaling:
         return_patterns_per_mode : bool
             Option to have predictions returned separately per mode. The predicted patterns
             will then have a separate dimension for the modes.
+        nystart : int, optional
+            First simulation year. Defaults to the first emissions year.
+        emstart : int, optional
+            First year when non-CO2 gases are calculated from emissions in an
+            emissions run. Defaults to ``nystart + 100`` and may be after ``nyend``.
+        nyend : int, optional
+            Inclusive final simulation year. Defaults to the earlier of 2100 and
+            the final year common to both inputs. Set explicitly to run beyond 2100.
 
         Returns
         -------
         dict
             keys are flds, values are predicted per fld combined patterns
+
+        Raises
+        ------
+        ValueError
+            If the year settings or input coverage are invalid. The SCM also
+            requires data for its reference years, which can extend beyond nyend.
         """
         # Setup and run scm-run to get forcing time series per forcing experiment
         # Run and make predictions per experiment
         # Combine predictions to full pattern
         cfg = {
-            "conc_run": conc_run,
-            "nystart": emissions_data.index[0],
-            "emstart": emissions_data.index[0] + 100,
-            "nyend": 2100,
+            **scm_forcer_engine.resolve_scm_prediction_options(
+                emissions_data,
+                concentrations_data,
+                nystart=nystart,
+                emstart=emstart,
+                nyend=nyend,
+                conc_run=conc_run,
+            ),
             "concentrations_data": concentrations_data,
             "emissions_data": emissions_data,
         }
@@ -577,7 +599,7 @@ class MeteorPatternScaling:
                         return_patterns_per_mode=return_patterns_per_mode,
                     )
                     predicted[fld]["time"] = pd.to_datetime(
-                        predicted[fld]["time"], format="%Y"
+                        predicted[fld]["time"].values.astype(str), format="%Y"
                     )
 
                 else:
@@ -588,7 +610,9 @@ class MeteorPatternScaling:
                         year_0=nystart,
                         return_patterns_per_mode=return_patterns_per_mode,
                     )
-                    tmp["time"] = pd.to_datetime(tmp["time"], format="%Y")
+                    tmp["time"] = pd.to_datetime(
+                        tmp["time"].values.astype(str), format="%Y"
+                    )
                     if return_patterns_per_mode:
                         predicted[fld] = xr.concat((predicted[fld], tmp), dim="mode")
                     else:

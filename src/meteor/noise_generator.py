@@ -1573,7 +1573,7 @@ def train_noise_model_from_cmip6(
     if supplied_pattern_inputs == 3:
         if custom_global_temp is not None:
             raise ValueError(
-                "Provide either custom_global_temp or pattern-model inputs, " "not both"
+                "Provide either custom_global_temp or pattern-model inputs, not both"
             )
     monthly_data = data_getter.make_meteor_training_data_composite(
         experiments, model_name, monthly=True

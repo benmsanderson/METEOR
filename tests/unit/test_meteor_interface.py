@@ -1683,22 +1683,24 @@ def test_load_transform_reference_pr_assumes_1850_without_a_start_year(
     )
 
 
-def test_load_transform_reference_pr_rejects_a_composite_ending_early(
+def test_load_transform_reference_pr_clamps_end_year_to_composite(
     interface_factory,
 ):
-    """A scenario run ending in 2099 is an error for a window to 2100, rather
-    than read as 1851-2100 and shifted a year."""
+    """A window running past the composite end (e.g. to 2150) uses the data
+    available rather than failing; a composite ending in 2099 is not shifted."""
     interface, mock_getter = interface_factory(model="TestModel", variables=("pr",))
     mock_getter.make_meteor_training_data_composite.side_effect = (
         _composite_side_effect("pr", (2099 - 1850 + 1) * 12)
     )
 
-    with pytest.raises(ValueError, match="beyond the composite data end year"):
-        interface._load_transform_reference("pr", 2015, 2100, verbose=False)
+    ssp_data, _ = interface._load_transform_reference("pr", 2015, 2100, verbose=False)
+
+    assert ssp_data.sizes["month"] == (2099 - 2015 + 1) * 12
 
 
 def test_load_transform_reference_pr_rejects_out_of_range_window(interface_factory):
-    """Requesting years outside the composite is an error, not a silent clip."""
+    """A window starting before the composite is an error; one ending after it
+    is clamped to the available data."""
     interface, mock_getter = interface_factory(model="TestModel", variables=("pr",))
     mock_getter.make_meteor_training_data_composite.side_effect = (
         _composite_side_effect("pr", 240, start_year_attr=2000)
@@ -1707,8 +1709,8 @@ def test_load_transform_reference_pr_rejects_out_of_range_window(interface_facto
     with pytest.raises(ValueError, match="before the composite data start year"):
         interface._load_transform_reference("pr", 1990, 2010, verbose=False)
 
-    with pytest.raises(ValueError, match="beyond the composite data end year"):
-        interface._load_transform_reference("pr", 2005, 2025, verbose=False)
+    ssp_data, _ = interface._load_transform_reference("pr", 2005, 2025, verbose=False)
+    assert ssp_data.sizes["month"] == (2019 - 2005 + 1) * 12
 
 
 def _timeseries_gen_inputs(n_months=24, n_realizations=2):

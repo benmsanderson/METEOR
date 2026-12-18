@@ -1373,17 +1373,16 @@ class MeteorInterface:
 
             start_year_idx = _months_since(start_year, composite_start_year)
             composite_end_year = composite_start_year + n_months // 12 - 1
-            # +1 to include composite_end_year
-            end_year_idx = _months_since(end_year + 1, composite_start_year)
+            # The reference only fits the distribution transform, so it need not
+            # span the whole emulated period; clamp to the data available
+            # (e.g. runs extending past 2100). +1 to include the end year.
+            end_year_idx = _months_since(
+                min(end_year, composite_end_year) + 1, composite_start_year
+            )
 
             if start_year_idx < 0:
                 raise ValueError(
                     f"start_year {start_year} is before the composite data start year {composite_start_year}. "
-                    f"Valid range: {composite_start_year}-{composite_end_year}"
-                )
-            if composite_end_year < end_year:
-                raise ValueError(
-                    f"end_year {end_year} is beyond the composite data end year {composite_end_year}. "
                     f"Valid range: {composite_start_year}-{composite_end_year}"
                 )
             if start_year_idx + 12 > n_months:

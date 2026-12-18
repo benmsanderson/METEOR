@@ -18,6 +18,7 @@ The changes listed in this file are categorised as follows:
 ---------------------
 
 ### Fixed
+- Precipitation distribution-transform reference is now clipped to the available CMIP6 composite instead of raising when the output window extends past 2100.
 - Fixes to generate annual and monthly gridded ensembles with unified noise and preserving more of the variance.
 
 ### Changed

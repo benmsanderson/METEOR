@@ -1477,6 +1477,8 @@ def train_noise_model_from_cmip6(
     use_exog="none",
     weight_eofs=True,
     verbose=False,
+    baseline_experiment="piControl",
+    cache_filename_prefix="",
 ):
     """
     Train a noise generator from CMIP6 data.
@@ -1557,11 +1559,12 @@ def train_noise_model_from_cmip6(
         try:
             # Try to fetch piControl data for baseline calculation
             picontrol_data = data_getter.get_single_var_mod_data_yearmean(
-                "piControl", variable_name, model_name
+                baseline_experiment, variable_name, model_name
             )
             picontrol_baseline = float(picontrol_data.mean().values)
             print(
-                f"   Fetched piControl baseline for {model_name} {variable_name}: {picontrol_baseline:.3f}"
+                f"   Fetched {baseline_experiment} baseline for {model_name} "
+                f"{variable_name}: {picontrol_baseline:.3f}"
             )
         except (KeyError, AttributeError) as e:
             print(
@@ -1585,7 +1588,8 @@ def train_noise_model_from_cmip6(
     if cache_dir is not None:
         os.makedirs(cache_dir, exist_ok=True)
         cache_path = os.path.join(
-            cache_dir, f"{model_name}_{variable_name}_noise_model.pkl"
+            cache_dir,
+            f"{cache_filename_prefix}{model_name}_{variable_name}_noise_model.pkl",
         )
         noise_gen.save_model(cache_path)
 

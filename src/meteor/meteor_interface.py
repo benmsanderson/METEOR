@@ -15,6 +15,8 @@ import xarray as xr
 
 from .cache_handling import CacheHandler
 from .cmip6_meteor_data_getter import Cmip6MeteorDataGetter
+from .cmip7_config import get_cmip7_scenario_mode
+from .cmip7_meteor_data_getter import Cmip7MeteorDataGetter
 from .ensemble_output import EnsembleOutput, VariableOutput
 from .geo_data_utils import (
     create_region_mask,
@@ -31,6 +33,7 @@ from .noise_generator import (
     train_noise_model_from_cmip6,
     validate_noise_model_cache,
 )
+from .scm_forcer_engine import resolve_scm_prediction_options
 from .scm_input_lib import (
     load_emissions_concentrations,
     load_emissions_concentrations_from_name,
@@ -38,6 +41,39 @@ from .scm_input_lib import (
     parse_scenario_input,
 )
 from .variable_transforms import get_variable_transform_config
+
+
+def _resolve_scm_options(em_data, conc_data, start_year, end_year, scm_options=None):
+    """Resolve simulation settings and validate the requested output window."""
+    if start_year > end_year:
+        raise ValueError("start_year must be <= end_year")
+    resolved = resolve_scm_prediction_options(
+        em_data,
+        conc_data,
+        minimum_nyend=end_year,
+        **(scm_options or {}),
+    )
+    if start_year < resolved["nystart"]:
+        raise ValueError(
+            f"start_year ({start_year}) is before nystart ({resolved['nystart']})"
+        )
+    if end_year > resolved["nyend"]:
+        raise ValueError(f"end_year ({end_year}) is after nyend ({resolved['nyend']})")
+    return resolved
+
+
+def _validate_prediction_years(prediction, scm_options):
+    """Return annual years after checking the prediction covers the SCM run."""
+    if "time" in prediction.coords:
+        years = prediction.time.dt.year.values
+    elif "year" in prediction.coords:
+        years = prediction.year.values
+    else:
+        raise ValueError("annual prediction must have time or year coordinates")
+    expected = np.arange(scm_options["nystart"], scm_options["nyend"] + 1)
+    if not np.array_equal(years, expected):
+        raise ValueError("annual prediction does not cover the resolved SCM years")
+    return years
 
 
 def _get_default_config(variable):
@@ -231,7 +267,8 @@ class MeteorInterface:
     cache_dir : str, optional
         Directory for caching trained models and data
     data_getter_kwargs : dict, optional
-        Additional arguments for Cmip6MeteorDataGetter
+        Additional arguments for the selected CMIP data getter. Set
+        ``project="CMIP7"`` to use the CMIP7 ESGF backend.
 
     Examples
     --------
@@ -296,7 +333,13 @@ class MeteorInterface:
         )
 
         # Initialize data getter
-        data_getter_kwargs = data_getter_kwargs or {}
+        data_getter_kwargs = dict(data_getter_kwargs or {})
+        project = str(data_getter_kwargs.pop("project", "CMIP6")).upper()
+        if project not in {"CMIP6", "CMIP7"}:
+            raise ValueError(
+                f"Unsupported CMIP project {project!r}; expected 'CMIP6' or 'CMIP7'."
+            )
+        self.project = project
         default_exps = ["piControl", "historical", "ssp245", "abrupt-4xCO2"]
         default_dbe = ["CMIP", "CMIP", "ScenarioMIP", "CMIP"]
 
@@ -317,18 +360,53 @@ class MeteorInterface:
             if needs_tas:
                 tabids_for_flds_to_request.append("Amon")
 
-        # Note: We explicitly enable caching for the high-level interface to provide
-        # good performance by default. Users of the low-level Cmip6MeteorDataGetter
-        # can control caching behavior directly.
-        self.data_getter = Cmip6MeteorDataGetter(
-            models=[self.model],
-            exps=data_getter_kwargs.get("exps", default_exps),
-            tabids=tabids_for_flds_to_request,
-            flds=flds_to_request,
-            dbe=data_getter_kwargs.get("dbe", default_dbe),
-            enable_cache=True,
-            cache_handler=self.cache_handler,
-        )
+        if project == "CMIP6":
+            self._cache_project = "cmip6"
+            self._control_experiment = "piControl"
+            self._historical_experiment = "historical"
+            self._future_experiment = data_getter_kwargs.get(
+                "training_scenario", "ssp245"
+            )
+            self.data_getter = Cmip6MeteorDataGetter(
+                models=[self.model],
+                exps=data_getter_kwargs.get("exps", default_exps),
+                tabids=tabids_for_flds_to_request,
+                flds=flds_to_request,
+                dbe=data_getter_kwargs.get("dbe", default_dbe),
+                enable_cache=True,
+                cache_handler=self.cache_handler,
+            )
+        else:
+            scenario_mode = data_getter_kwargs.pop("scenario_mode", "concentration")
+            unsupported_options = {
+                "tabids",
+                "exps",
+                "dbe",
+                "models",
+                "flds",
+                "enable_cache",
+                "cache_handler",
+            }.intersection(data_getter_kwargs)
+            if unsupported_options:
+                raise ValueError(
+                    "CMIP7 experiments and variables are configured by "
+                    "scenario_mode and the CMIP7 variable map, while the "
+                    "interface manages model and cache settings; unsupported "
+                    f"options: {', '.join(sorted(unsupported_options))}"
+                )
+            mode = get_cmip7_scenario_mode(scenario_mode)
+            self._cache_project = f"cmip7-{scenario_mode}"
+            self._control_experiment = mode.control
+            self._historical_experiment = mode.historical
+            self._future_experiment = mode.future
+            self.data_getter = Cmip7MeteorDataGetter(
+                models=[self.model],
+                flds=flds_to_request,
+                scenario_mode=scenario_mode,
+                enable_cache=True,
+                cache_handler=self.cache_handler,
+                **data_getter_kwargs,
+            )
 
         # Storage for trained models
         self.pattern_models = {}
@@ -458,8 +536,9 @@ class MeteorInterface:
         verbose : bool
             Print training progress messages
         """
+        project_key = self._cache_project
         cache_file = self.cache_handler.get_pattern_scaling_cache_path(
-            self.model, variable=variable
+            self.model, variable=variable, project=project_key
         )
 
         # Check cache. The variable suffix must match the name
@@ -482,14 +561,22 @@ class MeteorInterface:
                 print(f"      ⚠️  Cache miss: {info.get('message', 'No cache found')}")
 
             # Prepare training data
-            training_data = self.data_getter.prepare_pattern_scaling_training_data(
-                self.model, "ssp245"
+            if self.project == "CMIP6":
+                training_data = self.data_getter.prepare_pattern_scaling_training_data(
+                    self.model, config.get("training_scenario", "ssp245")
+                )
+            else:
+                training_data = self.data_getter.prepare_pattern_scaling_training_data(
+                    self.model
+                )
+            ssp_config = load_ssp_config(
+                self._training_forcing_scenario(config),
+                cache_dir=self._cmip7_forcing_dir(),
             )
-            ssp_config = load_ssp_config("ssp245")
 
         # Create pattern scaling model
         self.pattern_models[variable] = MeteorPatternScaling(
-            f"cmip6-{self.model}-aer-{variable}",
+            f"{project_key}-{self.model}-aer-{variable}",
             {variable: config["n_modes_pattern"]},
             None if training_data is None else lambda key: training_data[key],
             ssp_input=ssp_config,
@@ -521,7 +608,10 @@ class MeteorInterface:
         verbose : bool
             Print training progress messages
         """
-        cache_file = self.cache_handler.get_noise_model_cache_path(self.model, variable)
+        project_key = self._cache_project
+        cache_file = self.cache_handler.get_noise_model_cache_path(
+            self.model, variable, project=project_key
+        )
 
         # Check cache
         is_valid, cached_model, info = (  # pylint: disable=unused-variable
@@ -550,7 +640,8 @@ class MeteorInterface:
             # This ensures noise model training uses same temperature trajectory as generation
 
             em_data, conc_data = load_emissions_concentrations_from_name(
-                training_scenario
+                self._training_forcing_scenario(config),
+                cache_dir=self._cmip7_forcing_dir(),
             )
 
             # Generate pattern prediction
@@ -571,7 +662,8 @@ class MeteorInterface:
 
             if verbose:  # pragma: no cover
                 print(
-                    f"      → Using {training_scenario} pattern prediction for training"
+                    f"      → Using {self._training_forcing_scenario(config)} pattern "
+                    "prediction for training"
                 )
                 print(
                     f"      → Temperature trajectory: {len(monthly_warming_trimmed) // 12} years"
@@ -580,7 +672,9 @@ class MeteorInterface:
             # Train noise model using data getter interface
             self.noise_models[variable] = train_noise_model_from_cmip6(
                 self.data_getter,
-                experiments=["historical", training_scenario],  # ✅ Use config scenario
+                experiments=self._training_data_experiments(
+                    variable, training_scenario
+                ),
                 model_name=self.model,
                 variable_name=variable,
                 n_modes=config["n_modes_noise"],
@@ -589,8 +683,36 @@ class MeteorInterface:
                 weight_eofs=config.get("weight_eofs", True),
                 custom_global_temp=monthly_warming_trimmed,  # ✅ Pass pattern prediction
                 cache_dir=os.path.join(self.cache_handler.cache_dir, "noise_models"),
+                baseline_experiment=self._control_experiment,
+                cache_filename_prefix=(
+                    "" if self.project == "CMIP6" else f"{self._cache_project}-"
+                ),
                 verbose=verbose,
             )
+
+    def _training_forcing_scenario(self, config):
+        """Return the scenario whose forcing matches the training data.
+
+        CMIP6 trains on historical + ``training_scenario``. CMIP7 trains on
+        the scenario mode's own future experiment, so its SCM forcing must
+        be that experiment's (``scen7-h`` / ``esm-scen7-h``), not an SSP.
+        """
+        if self.project == "CMIP7":
+            return self._future_experiment
+        return config.get("training_scenario", "ssp245")
+
+    def _cmip7_forcing_dir(self):
+        """Keep converted CMIP7 forcing under this interface's cache."""
+        return os.path.join(self.cache_handler.cache_dir, "scm_inputs", "cmip7")
+
+    def _training_data_experiments(self, variable, training_scenario=None):
+        if self.project == "CMIP7":
+            return [self._historical_experiment, self._future_experiment]
+        if training_scenario is None:
+            training_scenario = self._training_config.get(variable, {}).get(
+                "training_scenario", "ssp245"
+            )
+        return [self._historical_experiment, training_scenario]
 
     def _fit_transform(self, variable, transform_config):
         """
@@ -634,6 +756,11 @@ class MeteorInterface:
         custom_regions: dict | None = None,
         temp_scaling_ts: xr.DataArray | None = None,
         verbose: bool = True,
+        *,
+        nystart: int | None = None,
+        emstart: int | None = None,
+        nyend: int | None = None,
+        conc_run: bool = False,
     ):
         """
         Generate ensemble outputs for all variables.
@@ -687,6 +814,12 @@ class MeteorInterface:
             This is used to scale the annual pattern from teh MeteorPatternScaling prediction.
         verbose : bool, optional
             Print progress messages (default True)
+        nystart, emstart, nyend : int, optional
+            SCM start, emissions start and inclusive end years. Defaults are the
+            first emissions year, 100 years later, and available coverage through
+            2100 respectively. A requested output end after 2100 extends the run.
+        conc_run : bool, optional
+            Use concentration-driven SCM mode (default False).
 
         Returns
         -------
@@ -716,6 +849,9 @@ class MeteorInterface:
         ...     include_noise=False,
         ... )
         """
+        if start_year > end_year:
+            raise ValueError("start_year must be <= end_year")
+
         # Handle climatology-only mode
         if not include_noise:
             if verbose and n_realizations > 1:  # pragma: no cover
@@ -740,6 +876,12 @@ class MeteorInterface:
             print(f"  Realizations: {n_realizations}")
             print("=" * 60)
 
+        scm_options = {
+            "nystart": nystart,
+            "emstart": emstart,
+            "nyend": nyend,
+            "conc_run": conc_run,
+        }
         results = {}
 
         for variable in self.variables:
@@ -764,6 +906,7 @@ class MeteorInterface:
                     include_noise=include_noise,
                     temp_scaling_ts=temp_scaling_ts,
                     verbose=verbose,
+                    scm_options=scm_options,
                 )
 
             # Generate timeseries if requested
@@ -782,6 +925,7 @@ class MeteorInterface:
                     include_noise=include_noise,
                     temp_scaling_ts=temp_scaling_ts,
                     verbose=verbose,
+                    scm_options=scm_options,
                 )
 
             # Generate gridded if requested
@@ -799,6 +943,7 @@ class MeteorInterface:
                     include_noise=include_noise,
                     temp_scaling_ts=temp_scaling_ts,
                     verbose=verbose,
+                    scm_options=scm_options,
                 )
 
             # Apply impacts if requested
@@ -844,6 +989,7 @@ class MeteorInterface:
                 timeseries_keys=timeseries if timeseries else [],
                 custom_regions=custom_regions,
                 verbose=verbose,
+                scm_options=scm_options,
             )
 
         # Save if requested
@@ -865,13 +1011,10 @@ class MeteorInterface:
         end_year,
         verbose=True,
         temp_scaling_ts=None,
+        scm_options=None,
     ):
         """
-        Get pattern scaling results from cache or compute if not cached.
-
-        Caches the FULL scenario trajectory (e.g., 1750-2300) to maximize reuse
-        across different time ranges and output types. Returns sliced results
-        for the requested time range.
+        Compute the full pattern trajectory and slice the requested output window.
 
         Parameters
         ----------
@@ -919,68 +1062,20 @@ class MeteorInterface:
                 verbose=verbose,
             )
 
-            # Check if emissions data covers requested time range
-            em_start_year = em_data.index[0]
-            em_end_year = em_data.index[-1]
-
-            if end_year > em_end_year:
-                if verbose:  # pragma: no cover
-                    print(
-                        f"      ⚠️  Warning: Emissions data ends at {em_end_year}, requested {end_year}"
-                    )
-                    print(f"      → Clipping output to {em_start_year}-{em_end_year}")
-                # Update end_year to match data availability
-                end_year = em_end_year
-
-            if start_year < em_start_year:
-                if verbose:  # pragma: no cover
-                    print(
-                        f"      ⚠️  Warning: Emissions data starts at {em_start_year}, requested {start_year}"
-                    )
-                    print(f"      → Clipping output to {em_start_year}-{em_end_year}")
-                start_year = em_start_year
-
-        # Handle custom emissions data range
-        # The pattern model SCM runs to 2100 by default, so we need to extend data if needed
-        if scenario_info["type"] == "custom":
-            # data_start = max(em_data.index[0], conc_data.index[0])
-            data_end = min(em_data.index[-1], conc_data.index[-1])
-
-            # Extend data to 2100 if needed (hold last value constant)
-            # This allows the SCM to run to its default nyend=2100
-            if data_end < 2100:
-                if verbose:  # pragma: no cover
-                    print(
-                        f"      → Emissions data ends at {data_end}, extending to 2100 (holding final values)"
-                    )
-
-                # Extend emissions - create new rows by repeating last year's values
-                years_to_add = list(range(data_end + 1, 2101))
-                for year in years_to_add:
-                    em_data.loc[year] = em_data.loc[data_end]
-                    conc_data.loc[year] = conc_data.loc[data_end]
-
-                # Sort index to maintain chronological order
-                em_data = em_data.sort_index()
-                conc_data = conc_data.sort_index()
-
-            # Store the actual data end year for later clipping
-            actual_data_end = data_end
-        else:
-            actual_data_end = None
+        resolved_scm = _resolve_scm_options(
+            em_data, conc_data, start_year, end_year, scm_options
+        )
 
         # Generate FULL pattern scaling prediction (annual)
         pattern_model = self.pattern_models[variable]
         climate_prediction = pattern_model.predict_from_combined_experiment(
-            em_data, conc_data, [variable]
+            em_data, conc_data, [variable], **resolved_scm
         )
         annual_prediction = climate_prediction[variable]
 
         # Determine base year
-        if hasattr(annual_prediction, "year"):
-            base_year = int(annual_prediction.year[0])
-        else:
-            base_year = 1750  # Default assumption
+        years = _validate_prediction_years(annual_prediction, resolved_scm)
+        base_year = int(years[0])
 
         if temp_scaling_ts is not None:
             print(
@@ -993,30 +1088,22 @@ class MeteorInterface:
                 em_data,
                 conc_data,
                 temp_scaling_ts,
+                scm_options=resolved_scm,
             )
 
         # Convert to monthly
         full_monthly_prediction = pattern_model.to_monthly(
             annual_prediction, start_year=0
         )
+        if full_monthly_prediction.sizes["month"] != len(years) * 12:
+            raise ValueError("monthly prediction does not cover the resolved SCM years")
 
         # Compute global mean for noise model
         full_monthly_warming = global_mean(full_monthly_prediction).values
 
-        # Slice to requested time range (or actual data range for custom scenarios)
-        if scenario_info["type"] == "custom" and actual_data_end is not None:
-            # Clip to actual data availability
-            effective_end_year = min(end_year, actual_data_end)
-            if effective_end_year < end_year and verbose:  # pragma: no cover
-                print(
-                    f"      → Clipping output to {start_year}-{effective_end_year} (data availability)"
-                )
-        else:
-            effective_end_year = end_year
-
         start_month_idx = _months_since(start_year, base_year)
         # +1 to include end_year
-        end_month_idx = _months_since(effective_end_year + 1, base_year)
+        end_month_idx = _months_since(end_year + 1, base_year)
 
         monthly_prediction_sliced = full_monthly_prediction.isel(
             month=slice(start_month_idx, end_month_idx)
@@ -1044,6 +1131,7 @@ class MeteorInterface:
         conc_data,
         temp_scaling_ts,
         verbose=False,
+        scm_options=None,
     ):
         """
         Compute scaling factor for time series outputs based on pattern scaling.
@@ -1112,7 +1200,13 @@ class MeteorInterface:
         else:
             annual_temp_prediction = self.pattern_models[
                 "tas"
-            ].predict_from_combined_experiment(em_data, conc_data, ["tas"])["tas"]
+            ].predict_from_combined_experiment(
+                em_data, conc_data, ["tas"], **(scm_options or {})
+            )[
+                "tas"
+            ]
+            if scm_options is not None:
+                _validate_prediction_years(annual_temp_prediction, scm_options)
             if hasattr(annual_temp_prediction, "year"):
                 annual_temp_prediction_base = annual_temp_prediction.sel(year=base_year)
             else:
@@ -1123,17 +1217,15 @@ class MeteorInterface:
                 annual_temp_prediction - annual_temp_prediction_base
             )
         temperature_input_anomaly = temp_scaling_ts - temperature_input_base.values
-        if len(temperature_input_anomaly) != len(annual_temp_prediction_gm_anomaly):
-            temperature_input_anomaly = (
-                extend_temeperature_anomaly_timeseries_for_scaling(
-                    annual_temp_prediction_gm_anomaly,
-                    temperature_input_anomaly,
-                )
-            )
-        temp_scaling = np.where(
-            annual_temp_prediction_gm_anomaly.values != 0,
-            temperature_input_anomaly.values / annual_temp_prediction_gm_anomaly.values,
-            1.0,
+        temperature_input_anomaly = extend_temeperature_anomaly_timeseries_for_scaling(
+            annual_temp_prediction_gm_anomaly,
+            temperature_input_anomaly,
+        )
+        temp_scaling = np.divide(
+            temperature_input_anomaly.values,
+            annual_temp_prediction_gm_anomaly.values,
+            out=np.ones_like(annual_temp_prediction_gm_anomaly.values, dtype=float),
+            where=annual_temp_prediction_gm_anomaly.values != 0,
         )
         temp_scaling = xr.DataArray(
             temp_scaling,
@@ -1153,6 +1245,7 @@ class MeteorInterface:
         include_noise=True,
         temp_scaling_ts=None,
         verbose=True,
+        scm_options=None,
     ):
         """
         Prepare the shared inputs consumed by both output generators.
@@ -1193,6 +1286,7 @@ class MeteorInterface:
             end_year,
             temp_scaling_ts=temp_scaling_ts,
             verbose=verbose,
+            scm_options=scm_options,
         )
 
         stochastic_pcs = None
@@ -1268,13 +1362,15 @@ class MeteorInterface:
                 f"      → Loading CMIP6 training data for {transform_training_scenario}..."
             )
         ssp_data = self.data_getter.make_meteor_training_data_composite(
-            ["historical", transform_training_scenario], self.model, monthly=True
+            self._training_data_experiments(variable, transform_training_scenario),
+            self.model,
+            monthly=True,
         )[variable]
 
         if verbose:  # pragma: no cover
             print(f"      → Loading piControl baseline for {variable}...")
         picontrol_data = self.data_getter.make_meteor_training_data_composite(
-            ["piControl"], self.model, monthly=True
+            [self._control_experiment], self.model, monthly=True
         )[variable]
         picontrol_mean = picontrol_data.mean(dim="month")
 
@@ -1360,6 +1456,7 @@ class MeteorInterface:
         include_noise=True,
         temp_scaling_ts=None,
         verbose=True,
+        scm_options=None,
     ):
         """
         Generate time series outputs with spatial aggregations.
@@ -1406,6 +1503,7 @@ class MeteorInterface:
                 include_noise=include_noise,
                 temp_scaling_ts=temp_scaling_ts,
                 verbose=verbose,
+                scm_options=scm_options,
             )
 
         monthly_prediction = gen_inputs.pattern.monthly_prediction
@@ -1668,6 +1766,7 @@ class MeteorInterface:
         include_noise=True,
         temp_scaling_ts=None,
         verbose=True,
+        scm_options=None,
     ):
         """
         Generate gridded (spatial) outputs.
@@ -1699,6 +1798,7 @@ class MeteorInterface:
                 include_noise=include_noise,
                 temp_scaling_ts=temp_scaling_ts,
                 verbose=verbose,
+                scm_options=scm_options,
             )
 
         monthly_prediction = gen_inputs.pattern.monthly_prediction
@@ -2300,7 +2400,7 @@ class MeteorInterface:
             # Get piControl baseline for absolute temperature calculation
             # The timeseries data contains anomalies, we need to add baseline
             picontrol_data = self.data_getter.make_meteor_training_data(
-                "piControl", self.model, monthly=True
+                self._control_experiment, self.model, monthly=True
             )[variable]
 
             # Create single calculator instance
@@ -2374,6 +2474,7 @@ class MeteorInterface:
         timeseries_keys=None,
         custom_regions=None,
         verbose=True,
+        scm_options=None,
     ):
         """Apply the GGCMI Phase 2 crop yield emulator to METEOR pattern outputs.
 
@@ -2436,6 +2537,21 @@ class MeteorInterface:
         n_fert = float(crop_config.get("N", 100))
         agg_keys = list(timeseries_keys) if timeseries_keys else ["global"]
 
+        # --- Forcing data (emissions + concentrations) ---
+        scenario_info = parse_scenario_input(scenario)
+        if scenario_info["type"] == "ssp":
+            em_data, conc_data = load_emissions_concentrations_from_name(
+                scenario_info["name"]
+            )
+        else:
+            em_data, conc_data = load_emissions_concentrations(
+                scenario_info["emissions"], scenario_info["concentrations"]
+            )
+
+        resolved_scm = _resolve_scm_options(
+            em_data, conc_data, start_year, end_year, scm_options
+        )
+
         # --- Ensure coefficient files are present (downloads if missing) ---
         ggcm_dir = self.cache_handler.get_subdir("ggcm")
         downloader = GgcmDownloader(ggcm_dir)
@@ -2448,17 +2564,6 @@ class MeteorInterface:
         lat_ggcm = np.arange(89.75, -90.0, -0.5)  # 360 values
         lon_ggcm = np.arange(-179.75, 180.0, 0.5)  # 720 values
 
-        # --- Forcing data (emissions + concentrations) ---
-        scenario_info = parse_scenario_input(scenario)
-        if scenario_info["type"] == "ssp":
-            em_data, conc_data = load_emissions_concentrations_from_name(
-                scenario_info["name"]
-            )
-        else:
-            em_data, conc_data = load_emissions_concentrations(
-                scenario_info["emissions"], scenario_info["concentrations"]
-            )
-
         # CO2 per year (ppm) from concentration data
         co2_series = conc_data["CO2"]
 
@@ -2466,11 +2571,13 @@ class MeteorInterface:
         if verbose:  # pragma: no cover
             print("      → Computing annual pattern scaling for crop inputs...")
         annual_tas = self.pattern_models["tas"].predict_from_combined_experiment(
-            em_data, conc_data, ["tas"]
+            em_data, conc_data, ["tas"], **resolved_scm
         )["tas"]
         annual_pr = self.pattern_models["pr"].predict_from_combined_experiment(
-            em_data, conc_data, ["pr"]
+            em_data, conc_data, ["pr"], **resolved_scm
         )["pr"]
+        _validate_prediction_years(annual_tas, resolved_scm)
+        _validate_prediction_years(annual_pr, resolved_scm)
 
         # 'time' dimension contains datetime64 values; filter to requested year range
         time_mask = (annual_tas.time.dt.year >= start_year) & (
@@ -2487,7 +2594,7 @@ class MeteorInterface:
                 "      → Loading piControl baseline for absolute T/P reconstruction..."
             )
         picontrol = self.data_getter.make_meteor_training_data(
-            "piControl", self.model, monthly=True
+            self._control_experiment, self.model, monthly=True
         )
         # The data getter adds an 'ens' dim AND a 'month' dim; we need to
         # average over ALL non-spatial dimensions to get a pure (lat, lon) field.

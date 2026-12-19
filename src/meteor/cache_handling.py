@@ -9,6 +9,8 @@ import os
 import pandas as pd
 import xarray as xr
 
+from .cmip7_config import CMIP7_SCENARIO_MODES
+
 
 def find_suitable_cache_location():
     """
@@ -104,6 +106,33 @@ def _generate_cmip6_cache_key(method_name, *args, **kwargs):
     ).hexdigest()  # nosec - Used for cache key generation, not security)
 
 
+def _generate_cmip7_cache_key(method_name, scenario_mode, exp, fld, model):
+    """Generate a project- and scenario-mode-specific processed-data key."""
+    cache_kind = {
+        "get_single_var_mod_data": "raw",
+        "get_single_var_mod_data_monthly": "monthly",
+        "get_single_var_mod_data_yearmean": "yearly",
+    }.get(method_name)
+    if cache_kind is None:
+        cache_kind = method_name
+    return f"{model}_{scenario_mode}_{exp}_{fld}_{cache_kind}"
+
+
+def _validate_cache_project(project):
+    """Reject trained-model cache keys other than CMIP6 or one CMIP7 mode.
+
+    CMIP7 keys carry the scenario mode (``cmip7-concentration``,
+    ``cmip7-emissions``) so models trained in one mode are never reused
+    for the other.
+    """
+    valid = {"cmip6"} | {f"cmip7-{mode}" for mode in CMIP7_SCENARIO_MODES}
+    if project not in valid:
+        raise ValueError(
+            f"Unsupported cache project {project!r}; expected one of "
+            f"{sorted(valid)}"
+        )
+
+
 def _find_expected_variable_from_args(method_name, *args):
     """
     Extract expected variable name from method arguments.
@@ -159,7 +188,9 @@ class CacheHandler:
         self.cache_dir = cache_dir
 
         self.sub_caches = ["cmip6"]
-        if purpose == "classic":
+        if purpose == "cmip7":
+            self.sub_caches.append("cmip7")
+        elif purpose == "classic":
             self.sub_caches.append("pattern_scaling")
         elif purpose == "noise":
             self.sub_caches.append("noise_models")
@@ -311,6 +342,22 @@ class CacheHandler:
         )
         return dataset
 
+    def load_cmip7_cached_data(
+        self, method_name, scenario_mode, exp, fld, model, expected_type=None
+    ):
+        """Load validated CMIP7 processed data from its isolated subtree."""
+        if not self.cache_functioning:
+            raise RuntimeError("Cache is not functioning.")
+        cache_key = _generate_cmip7_cache_key(
+            method_name, scenario_mode, exp, fld, model
+        )
+        return self._load_from_cmip6_cache(
+            cache_key,
+            expected_type=expected_type,
+            expected_variable=fld,
+            subcache="cmip7",
+        )
+
     # TODO: Deal with subcaches properly here
     def _get_cache_path(self, cache_key, subcache="cmip6"):
         """
@@ -326,10 +373,16 @@ class CacheHandler:
         str
             Full path to cache file
         """
-        return os.path.join(self.cache_dir, subcache, f"{cache_key}.nc")
+        subcache_dir = os.path.join(self.cache_dir, subcache)
+        os.makedirs(subcache_dir, exist_ok=True)
+        return os.path.join(subcache_dir, f"{cache_key}.nc")
 
     def _load_from_cmip6_cache(
-        self, cache_key, expected_type=None, expected_variable=None
+        self,
+        cache_key,
+        expected_type=None,
+        expected_variable=None,
+        subcache="cmip6",
     ):
         """
         Load data from cache if it exists and is valid.
@@ -352,7 +405,7 @@ class CacheHandler:
         if not self.cache_functioning:
             return None
 
-        cache_path = self._get_cache_path(cache_key)
+        cache_path = self._get_cache_path(cache_key, subcache=subcache)
         if os.path.exists(cache_path):
             try:
                 logging.info(
@@ -489,7 +542,19 @@ class CacheHandler:
             return
         self._save_cmip6_to_cache(cache_key, data)
 
-    def _save_cmip6_to_cache(self, cache_key, data):
+    def save_cmip7_to_cache(self, data, method_name, scenario_mode, exp, fld, model):
+        """Save processed CMIP7 data under the project-specific cache tree."""
+        if not self.cache_functioning:
+            return
+        cache_key = _generate_cmip7_cache_key(
+            method_name, scenario_mode, exp, fld, model
+        )
+        if data is None:
+            logging.warning("No data provided to save to cache for key: %s", cache_key)
+            return
+        self._save_cmip6_to_cache(cache_key, data, subcache="cmip7")
+
+    def _save_cmip6_to_cache(self, cache_key, data, subcache="cmip6"):
         """
         Save data to cache.
 
@@ -502,7 +567,7 @@ class CacheHandler:
         """
         if not self.cache_functioning:  # pragma: no cover
             return
-        cache_path = self._get_cache_path(cache_key, subcache="cmip6")
+        cache_path = self._get_cache_path(cache_key, subcache=subcache)
         try:
             # Convert DataArray to Dataset if needed and mark the original type
             if isinstance(data, xr.DataArray):
@@ -619,7 +684,9 @@ class CacheHandler:
                     self.sub_caches,
                 )
 
-    def get_pattern_scaling_cache_path(self, model_name, scenario="aer", variable=None):
+    def get_pattern_scaling_cache_path(
+        self, model_name, scenario="aer", variable=None, project="cmip6"
+    ):
         """
         Get the standardized cache file path for a pattern scaling model.
 
@@ -651,13 +718,14 @@ class CacheHandler:
         cache_dir = os.path.join(self.cache_dir, "pattern_scaling")
 
         os.makedirs(cache_dir, exist_ok=True)
+        _validate_cache_project(project)
         if variable:
             return os.path.join(
                 cache_dir,
-                f"cmip6-{model_name}-{scenario}-{variable}_pattern_scaling.pkl",
+                f"{project}-{model_name}-{scenario}-{variable}_pattern_scaling.pkl",
             )
         return os.path.join(
-            cache_dir, f"cmip6-{model_name}-{scenario}_pattern_scaling.pkl"
+            cache_dir, f"{project}-{model_name}-{scenario}_pattern_scaling.pkl"
         )
 
     def get_subdir(self, name):
@@ -681,7 +749,7 @@ class CacheHandler:
         os.makedirs(subdir, exist_ok=True)
         return subdir
 
-    def get_noise_model_cache_path(self, model_name, variable_name):
+    def get_noise_model_cache_path(self, model_name, variable_name, project="cmip6"):
         """
         Get the standardized cache file path for a noise model.
 
@@ -706,12 +774,17 @@ class CacheHandler:
         """
         if not self.cache_functioning:
             return None
+        _validate_cache_project(project)
         cache_dir = os.path.join(self.cache_dir, "noise_models")
 
         os.makedirs(cache_dir, exist_ok=True)
-        return os.path.join(cache_dir, f"{model_name}_{variable_name}_noise_model.pkl")
+        project_prefix = "" if project == "cmip6" else f"{project}-"
+        return os.path.join(
+            cache_dir,
+            f"{project_prefix}{model_name}_{variable_name}_noise_model.pkl",
+        )
 
-    def get_noise_model_artifact_path(self, model_name, variable_name):
+    def get_noise_model_artifact_path(self, model_name, variable_name, project="cmip6"):
         """
         Get the portable-artifact path for a noise model.
 
@@ -737,13 +810,15 @@ class CacheHandler:
         >>> data_getter.get_noise_model_artifact_path("CESM2", "tas")  # doctest: +SKIP
         '/path/to/noise_models/CESM2_tas_noise_model.nc'
         """
-        pickle_path = self.get_noise_model_cache_path(model_name, variable_name)
+        pickle_path = self.get_noise_model_cache_path(
+            model_name, variable_name, project=project
+        )
         if pickle_path is None:
             return None
         return pickle_path[: -len(".pkl")] + ".nc"
 
     def get_pattern_scaling_artifact_path(
-        self, model_name, scenario="aer", variable=None
+        self, model_name, scenario="aer", variable=None, project="cmip6"
     ):
         """
         Get the portable-artifact path for a pattern scaling model.
@@ -763,7 +838,7 @@ class CacheHandler:
             Full path to the ``.nc`` artifact, or None when caching is off.
         """
         pickle_path = self.get_pattern_scaling_cache_path(
-            model_name, scenario=scenario, variable=variable
+            model_name, scenario=scenario, variable=variable, project=project
         )
         if pickle_path is None:
             return None

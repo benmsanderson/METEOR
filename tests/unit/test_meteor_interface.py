@@ -5,6 +5,7 @@ Focus: Test critical new logic with clear behavior expectations.
 Strategy: Use mocks for expensive operations, verify transformations.
 """
 
+import os
 import re
 from unittest.mock import MagicMock, patch
 
@@ -21,7 +22,9 @@ from meteor.meteor_interface import (
     _get_default_config,
     _months_since,
     _resolve_gridded_chunk_size,
+    _resolve_scm_options,
     _stack_realizations,
+    _validate_prediction_years,
 )
 from meteor.precipitation_transform import (
     apply_distribution_transform,
@@ -35,6 +38,20 @@ def _set_trained(interface, variables):
         interface._is_trained[var] = True
         interface.pattern_models[var] = MagicMock()
         interface.noise_models[var] = MagicMock()
+
+
+def _mock_pattern_result(monthly_prediction):
+    n_months = monthly_prediction.sizes["month"]
+    return PatternScalingResult(
+        monthly_prediction=monthly_prediction,
+        monthly_warming=np.zeros(n_months),
+        em_data=None,
+        conc_data=None,
+        full_monthly_warming=np.zeros(n_months),
+        base_year=2000,
+        start_month_idx=0,
+        end_month_idx=n_months,
+    )
 
 
 @pytest.fixture
@@ -179,6 +196,9 @@ def test_tas_skips_reference_data_loading(mock_interface):
         },
     )
     mock_interface.pattern_models["tas"].to_monthly.return_value = mock_pattern
+    mock_interface._get_or_compute_pattern_scaling = MagicMock(
+        return_value=_mock_pattern_result(mock_pattern)
+    )
     mock_interface.pattern_models[
         "tas"
     ].predict_from_combined_experiment.return_value = {
@@ -271,6 +291,9 @@ def test_pr_not_converted_to_anomalies(mock_interface):
         },
     )
     mock_interface.pattern_models["pr"].to_monthly.return_value = mock_pattern
+    mock_interface._get_or_compute_pattern_scaling = MagicMock(
+        return_value=_mock_pattern_result(mock_pattern)
+    )
     mock_interface.pattern_models[
         "pr"
     ].predict_from_combined_experiment.return_value = {
@@ -745,6 +768,204 @@ def test_interface_with_tabids_in_data_getter_kwargs():
     assert call_kwargs["tabids"] is not None
 
 
+def test_interface_defaults_to_cmip6_getter():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+    ):
+        interface = MeteorInterface(
+            model="TestModel",
+            variables=["tas"],
+            cache_dir="/tmp",
+        )
+
+    assert interface.project == "CMIP6"
+    cmip6_getter.assert_called_once()
+    cmip7_getter.assert_not_called()
+
+
+def test_interface_dispatches_cmip7_options_to_cmip7_getter():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+    ):
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["pr"],
+            cache_dir="/tmp",
+            data_getter_kwargs={
+                "project": "CMIP7",
+                "scenario_mode": "emissions",
+                "search_options": {"grid_label": "g110"},
+                "dataset_open_options": {"chunks": {"time": 12}},
+                "prefer_streaming": True,
+            },
+        )
+
+    assert interface.project == "CMIP7"
+    cmip6_getter.assert_not_called()
+    kwargs = cmip7_getter.call_args.kwargs
+    assert kwargs["models"] == ["UKESM1-3-LL"]
+    assert kwargs["flds"] == ["pr", "tas"]
+    assert kwargs["scenario_mode"] == "emissions"
+    assert kwargs["search_options"] == {"grid_label": "g110"}
+    assert kwargs["dataset_open_options"] == {"chunks": {"time": 12}}
+    assert kwargs["prefer_streaming"] is True
+    assert kwargs["enable_cache"] is True
+    assert interface._control_experiment == "esm-piControl"
+    assert interface._historical_experiment == "esm-hist"
+    assert interface._future_experiment == "esm-scen7-h"
+
+
+def test_interface_rejects_unknown_project_before_getter_creation():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+        pytest.raises(ValueError, match="Unsupported CMIP project"),
+    ):
+        MeteorInterface(
+            model="TestModel",
+            variables=["tas"],
+            data_getter_kwargs={"project": "CMIP8"},
+        )
+
+    cmip6_getter.assert_not_called()
+    cmip7_getter.assert_not_called()
+
+
+def test_interface_rejects_cmip6_only_getter_options_for_cmip7():
+    with (
+        patch("meteor.meteor_interface.Cmip6MeteorDataGetter") as cmip6_getter,
+        patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as cmip7_getter,
+        pytest.raises(ValueError, match="unsupported options: tabids"),
+    ):
+        MeteorInterface(
+            model="TestModel",
+            variables=["tas"],
+            data_getter_kwargs={"project": "CMIP7", "tabids": "Amon"},
+        )
+
+    cmip6_getter.assert_not_called()
+    cmip7_getter.assert_not_called()
+
+
+def test_interface_uses_project_specific_training_experiments():
+    with patch("meteor.meteor_interface.Cmip7MeteorDataGetter"):
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["tas"],
+            cache_dir="/tmp",
+            data_getter_kwargs={
+                "project": "CMIP7",
+                "scenario_mode": "emissions",
+            },
+        )
+
+    interface._training_config["tas"] = {"training_scenario": "ssp585"}
+
+    assert interface._training_data_experiments("tas") == [
+        "esm-hist",
+        "esm-scen7-h",
+    ]
+    assert interface._control_experiment == "esm-piControl"
+
+
+def test_interface_pattern_scaling_uses_cmip7_cache_namespace():
+    with patch("meteor.meteor_interface.Cmip7MeteorDataGetter") as getter_class:
+        getter = MagicMock()
+        getter.validate_pattern_scaling_cache.return_value = (
+            False,
+            None,
+            {"message": "cache miss"},
+        )
+        getter.prepare_pattern_scaling_training_data.return_value = {
+            "base": xr.Dataset(),
+            "co2x4": xr.Dataset(),
+            "scen7-h": xr.Dataset(),
+            "sulxanom": xr.Dataset(),
+        }
+        getter_class.return_value = getter
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["tas"],
+            cache_dir="/tmp",
+            data_getter_kwargs={"project": "CMIP7"},
+        )
+
+    with (
+        patch("meteor.meteor_interface.MeteorPatternScaling") as pattern_scaling,
+        patch(
+            "meteor.meteor_interface.load_ssp_config", return_value={}
+        ) as load_ssp_config,
+    ):
+        interface._train_pattern_scaling(
+            "tas", {"n_modes_pattern": 3, "training_scenario": "ssp245"}, verbose=False
+        )
+
+    cache_path = getter.validate_pattern_scaling_cache.call_args.args[0]
+    assert "cmip7-concentration-UKESM1-3-LL" in cache_path
+    assert (
+        pattern_scaling.call_args.args[0] == "cmip7-concentration-UKESM1-3-LL-aer-tas"
+    )
+    # The SCM forcing must be the CMIP7 scenario the data comes from, not the
+    # configured SSP, or the residual (aerosol) pattern absorbs the mismatch.
+    assert load_ssp_config.call_args.args[0] == "scen7-h"
+    assert load_ssp_config.call_args.kwargs["cache_dir"] == os.path.join(
+        "/tmp", "scm_inputs", "cmip7"
+    )
+
+
+def test_interface_noise_training_uses_cmip7_experiments_and_control():
+    with patch("meteor.meteor_interface.Cmip7MeteorDataGetter"):
+        interface = MeteorInterface(
+            model="UKESM1-3-LL",
+            variables=["tas"],
+            cache_dir="/tmp",
+            data_getter_kwargs={
+                "project": "CMIP7",
+                "scenario_mode": "emissions",
+            },
+        )
+
+    pattern_model = MagicMock()
+    pattern_model.predict_from_combined_experiment.return_value = {
+        "tas": xr.DataArray([1.0], dims=["year"])
+    }
+    pattern_model.to_monthly.return_value = xr.DataArray(np.ones(1201), dims=["month"])
+    interface.pattern_models["tas"] = pattern_model
+
+    with (
+        patch(
+            "meteor.meteor_interface.load_emissions_concentrations_from_name",
+            return_value=({}, {}),
+        ) as load_forcing,
+        patch(
+            "meteor.meteor_interface.global_mean",
+            return_value=xr.DataArray(np.ones(1201), dims=["month"]),
+        ),
+        patch("meteor.meteor_interface.train_noise_model_from_cmip6") as train_noise,
+    ):
+        interface._train_noise_model(
+            "tas",
+            {
+                "n_modes_noise": 2,
+                "lag_order": 1,
+                "use_exog": "none",
+                "weight_eofs": True,
+                "training_scenario": "ssp245",
+            },
+            verbose=False,
+        )
+
+    assert train_noise.call_args.kwargs["experiments"] == [
+        "esm-hist",
+        "esm-scen7-h",
+    ]
+    assert train_noise.call_args.kwargs["baseline_experiment"] == "esm-piControl"
+    assert train_noise.call_args.kwargs["cache_filename_prefix"] == "cmip7-emissions-"
+    assert load_forcing.call_args.args[0] == "esm-scen7-h"
+
+
 def test_train_with_custom_training_scenario(interface_factory):
     """train() with a non-default training_scenario stores it in _training_config."""
     interface, _ = interface_factory(model="TestModel", variables=("tas",))
@@ -1100,31 +1321,122 @@ def test_generate_ensemble_outputs_attaches_crop_impacts(interface_factory):
         timeseries=["global"],
         impacts={"crop_yield": {"crops": ["maize"]}},
         verbose=False,
+        nystart=1750,
+        emstart=2200,
+        nyend=2120,
+        conc_run=True,
     )
 
     assert ensemble.crop_impacts == crop_impacts
     # The requested time series aggregations are forwarded to the crop emulator.
     _, call_kwargs = interface._apply_crop_yields.call_args
     assert call_kwargs["timeseries_keys"] == ["global"]
+    expected_options = {
+        "nystart": 1750,
+        "emstart": 2200,
+        "nyend": 2120,
+        "conc_run": True,
+    }
+    assert call_kwargs["scm_options"] == expected_options
+    assert (
+        interface._generate_timeseries.call_args.kwargs["scm_options"]
+        == expected_options
+    )
 
 
-def test_pattern_scaling_custom_scenario_clips_and_extends(interface_factory):
-    """Custom forcing is padded to 2100 for the SCM, but output is clipped to data."""
+def test_generate_ensemble_outputs_shares_scm_settings(interface_factory):
+    interface, _ = interface_factory(model="TestModel", variables=("tas",))
+    _set_trained(interface, ["tas"])
+    interface._prepare_generation = MagicMock(return_value=MagicMock())
+    interface._generate_timeseries = MagicMock(return_value={})
+    interface._generate_gridded = MagicMock(return_value={})
+    options = {"nystart": 1750, "emstart": 2200, "nyend": 2120, "conc_run": True}
+
+    ensemble = interface.generate_ensemble_outputs(
+        "ssp245",
+        2100,
+        2110,
+        timeseries=["global"],
+        gridded={"annual": [2100]},
+        include_noise=False,
+        verbose=False,
+        **options,
+    )
+
+    for method in (
+        interface._prepare_generation,
+        interface._generate_timeseries,
+        interface._generate_gridded,
+    ):
+        assert method.call_args.kwargs["scm_options"] == options
+    assert ensemble.metadata["year_range"] == "2100-2110"
+
+
+def test_crop_predictions_use_resolved_scm_settings(interface_factory):
+    interface, getter = interface_factory(model="TestModel", variables=("tas", "pr"))
+    _set_trained(interface, ["tas", "pr"])
+    data = pd.DataFrame({"CO2": 1.0}, index=np.arange(1950, 2121))
+    times = pd.date_range("1950-01-01", periods=161, freq="YS")
+    annual = xr.DataArray(
+        np.zeros((161, 1, 1)),
+        dims=["time", "lat", "lon"],
+        coords={"time": times, "lat": [0.0], "lon": [0.0]},
+    )
+    for variable in ("tas", "pr"):
+        interface.pattern_models[
+            variable
+        ].predict_from_combined_experiment.return_value = {variable: annual}
+    getter.make_meteor_training_data.side_effect = RuntimeError(
+        "stop after predictions"
+    )
+    options = {"nystart": 1950, "emstart": 2200, "nyend": None, "conc_run": True}
+
+    with (
+        patch("meteor.impacts.ggcm.downloader.GgcmDownloader"),
+        patch(
+            "meteor.impacts.ggcm.baseline.load_agmerra_baseline",
+            return_value=(None, None),
+        ),
+        pytest.raises(RuntimeError, match="stop after predictions"),
+    ):
+        interface._apply_crop_yields(
+            {"emissions": data, "concentrations": data},
+            2105,
+            2110,
+            {},
+            verbose=False,
+            scm_options=options,
+        )
+
+    options["nyend"] = 2110
+    for variable in ("tas", "pr"):
+        interface.pattern_models[
+            variable
+        ].predict_from_combined_experiment.assert_called_once_with(
+            data, data, [variable], **options
+        )
+
+
+def test_pattern_scaling_custom_scenario_uses_actual_years(interface_factory):
     interface, _ = interface_factory(model="TestModel", variables=("tas",))
     _set_trained(interface, ["tas"])
 
-    years = list(range(2000, 2051))
+    years = list(range(1950, 2121))
     em_data = pd.DataFrame({"CO2": np.zeros(len(years))}, index=years)
     conc_data = pd.DataFrame({"CO2": np.zeros(len(years))}, index=years)
+    original_emissions = em_data.copy()
+    original_concentrations = conc_data.copy()
 
     annual_prediction = xr.DataArray(
-        np.zeros(101), dims=["year"], coords={"year": np.arange(2000, 2101)}
+        np.zeros(161),
+        dims=["time"],
+        coords={"time": pd.date_range("1950-01-01", periods=161, freq="YS")},
     )
     interface.pattern_models["tas"].predict_from_combined_experiment.return_value = {
         "tas": annual_prediction
     }
     interface.pattern_models["tas"].to_monthly.return_value = xr.DataArray(
-        np.zeros(101 * 12), dims=["month"], coords={"month": np.arange(101 * 12)}
+        np.zeros(161 * 12), dims=["month"], coords={"month": np.arange(161 * 12)}
     )
 
     with (
@@ -1143,24 +1455,70 @@ def test_pattern_scaling_custom_scenario_clips_and_extends(interface_factory):
         ),
         patch(
             "meteor.meteor_interface.global_mean",
-            return_value=xr.DataArray(np.zeros(101 * 12), dims=["month"]),
+            return_value=xr.DataArray(np.zeros(161 * 12), dims=["month"]),
         ),
     ):
         pattern = interface._get_or_compute_pattern_scaling(
             "tas",
             {"emissions": "em.txt"},
-            start_year=1990,
-            end_year=2060,
+            start_year=2105,
+            end_year=2110,
             verbose=False,
+            scm_options={"conc_run": True, "emstart": 2200},
         )
 
-    # Forcing is held constant out to 2100 so the SCM can run its default horizon.
-    assert pattern.em_data.index[-1] == 2100
-    assert pattern.conc_data.index[-1] == 2100
-    # ... while the output window is clipped to the years the data actually covers.
-    assert pattern.base_year == 2000
-    assert pattern.start_month_idx == 0
-    assert pattern.end_month_idx == (2050 - 2000 + 1) * 12
+    assert pattern.base_year == 1950
+    assert pattern.start_month_idx == (2105 - 1950) * 12
+    assert pattern.end_month_idx == (2111 - 1950) * 12
+    assert pattern.monthly_prediction.sizes["month"] == 6 * 12
+    pd.testing.assert_frame_equal(em_data, original_emissions)
+    pd.testing.assert_frame_equal(conc_data, original_concentrations)
+    interface.pattern_models[
+        "tas"
+    ].predict_from_combined_experiment.assert_called_once_with(
+        em_data,
+        conc_data,
+        ["tas"],
+        nystart=1950,
+        emstart=2200,
+        nyend=2110,
+        conc_run=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "start_year,end_year,options,match",
+    [
+        (1949, 2050, {}, "before nystart"),
+        (2051, 2050, {}, "start_year must"),
+        (2000, 2121, {}, "missing required years"),
+        (2000, 2100, {"nyend": 2099}, "after nyend"),
+    ],
+)
+def test_resolve_scm_options_rejects_missing_coverage(
+    start_year, end_year, options, match
+):
+    data = pd.DataFrame({"CO2": 1.0}, index=np.arange(1950, 2121))
+    with pytest.raises(ValueError, match=match):
+        _resolve_scm_options(data, data, start_year, end_year, options)
+
+
+def test_resolve_scm_options_uses_common_coverage():
+    emissions = pd.DataFrame(index=np.arange(1950, 2081))
+    concentrations = pd.DataFrame(index=np.arange(1950, 2061))
+    options = _resolve_scm_options(emissions, concentrations, 2000, 2050)
+    assert options == {
+        "nystart": 1950,
+        "emstart": 2050,
+        "nyend": 2060,
+        "conc_run": False,
+    }
+
+
+def test_prediction_rejects_incomplete_annual_years():
+    prediction = xr.DataArray(np.zeros(2), dims=["year"], coords={"year": [2000, 2002]})
+    with pytest.raises(ValueError, match="does not cover the resolved SCM years"):
+        _validate_prediction_years(prediction, {"nystart": 2000, "nyend": 2002})
 
 
 def _annual_field(values, years):
@@ -1184,13 +1542,23 @@ def test_timeseries_scaling_uses_tas_pattern_for_other_variables(interface_facto
     annual_prediction = _annual_field([1.0, 3.0], [0, 1])
     temp_scaling_ts = xr.DataArray([0.0, 2.0], dims=["year"], coords={"year": [0, 1]})
 
-    scaled = interface._compute_timeseries_scaling(
-        "pr", annual_prediction, 0, "em", "conc", temp_scaling_ts
-    )
+    scm_options = {"nystart": 0, "emstart": 100, "nyend": 1, "conc_run": True}
+    with np.errstate(divide="raise", invalid="raise"):
+        scaled = interface._compute_timeseries_scaling(
+            "pr",
+            annual_prediction,
+            0,
+            "em",
+            "conc",
+            temp_scaling_ts,
+            scm_options=scm_options,
+        )
 
     interface.pattern_models[
         "tas"
-    ].predict_from_combined_experiment.assert_called_once_with("em", "conc", ["tas"])
+    ].predict_from_combined_experiment.assert_called_once_with(
+        "em", "conc", ["tas"], **scm_options
+    )
     # Target warming is 2x the predicted tas anomaly, so the pr anomaly doubles.
     print(scaled.values.shape)
     assert np.isclose(scaled.values[0, 0, 0], 1.0)
@@ -1213,6 +1581,21 @@ def test_timeseries_scaling_extends_shorter_scaling_input(interface_factory):
     assert np.isclose(scaled.values[0, 0, 1], 3.0)
     # Year 2 has no scaling input, so it falls back to the unscaled prediction.
     assert np.isclose(scaled.values[0, 0, 2], 3.0)
+
+
+def test_timeseries_scaling_aligns_equal_length_series_by_year(interface_factory):
+    interface, _ = interface_factory(model="TestModel", variables=("tas",))
+    _set_trained(interface, ["tas"])
+    annual_prediction = _annual_field([1.0, 2.0], [1750, 1751])
+    temp_scaling_ts = xr.DataArray(
+        [10.0, 20.0], dims=["year"], coords={"year": [1751, 1752]}
+    )
+
+    scaled = interface._compute_timeseries_scaling(
+        "tas", annual_prediction, 1750, "em", "conc", temp_scaling_ts
+    )
+
+    np.testing.assert_allclose(scaled.values.ravel(), [1.0, 10.0])
 
 
 def _composite_dataset(variable, n_months, values=None, start_year_attr=None):

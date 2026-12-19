@@ -48,6 +48,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cmip7 = ["intake-esgf", "pyarrow"]
 notebooks = [
     "ipywidgets",
     "notebook",
@@ -77,7 +78,7 @@ dev = [
         "pydocstyle[toml]",
         "pylint>=2.4.4",
         "ruff==0.8.6",
-    'meteor[deploy,notebooks,tests,docs]'
+    'meteor[deploy,notebooks,tests,docs,cmip7]'
 ]
 
 [tool.setuptools_scm]
@@ -118,6 +119,11 @@ skip = [
 
 [tool.black]
 target-version = ["py312"]
+
+[tool.pytest.ini_options]
+markers = [
+    "network: requires live access to external data services",
+]
 
 # ... other project metadata fields as listed in:
 #     https://packaging.python.org/en/latest/guides/writing-pyproject-toml/

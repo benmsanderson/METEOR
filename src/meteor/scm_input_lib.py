@@ -7,6 +7,8 @@ import os
 import pandas as pd
 from ciceroscm import input_handler
 
+from .cmip7_forcing import cmip7_emissions_file, is_cmip7_scenario
+
 
 def parse_scenario_input(scenario):
     """
@@ -65,14 +67,20 @@ def parse_scenario_input(scenario):
     raise TypeError(f"scenario must be str or dict, got {type(scenario)}")
 
 
-def load_emissions_concentrations_from_name(scenario_name):
+def load_emissions_concentrations_from_name(scenario_name, cache_dir=None):
     """
-    Load emissions and concentrations for a standard SSP scenario.
+    Load emissions and concentrations for a named scenario.
 
     Parameters
     ----------
     scenario_name : str
-        Name of the SSP scenario (e.g., 'ssp245')
+        Name of a packaged scenario (e.g., 'ssp245') or a CMIP7 ScenarioMIP
+        scenario (e.g., 'scen7-h' or 'esm-scen7-h'). CMIP7 emissions are not
+        packaged: they are fetched and converted on first use, see
+        :mod:`meteor.cmip7_forcing`.
+    cache_dir : str, optional
+        Where converted CMIP7 forcing is kept. Defaults to
+        ``<METEOR cache>/scm_inputs/cmip7``. Ignored for packaged scenarios.
 
     Returns
     -------
@@ -80,6 +88,14 @@ def load_emissions_concentrations_from_name(scenario_name):
         (emissions_data, concentrations_data) as DataFrames
     """
     cscm_data_dir = os.path.join(os.path.dirname(__file__), "default_scm_data")
+    if is_cmip7_scenario(scenario_name):
+        # CICERO-SCM runs emission-driven, reading concentrations only before
+        # 1850; those years are scenario-independent, so the packaged SSP2-4.5
+        # concentrations serve every CMIP7 scenario.
+        em_file = cmip7_emissions_file(scenario_name, cache_dir=cache_dir)
+        conc_file = os.path.join(cscm_data_dir, "ssp245_conc_RCMIP.txt")
+        ih = input_handler.InputHandler({})
+        return ih.read_emissions(em_file), input_handler.read_inputfile(conc_file)
     conc_file = os.path.join(cscm_data_dir, f"{scenario_name}_conc_RCMIP.txt")
     if not os.path.exists(conc_file):
         raise FileNotFoundError(
@@ -93,15 +109,15 @@ def load_emissions_concentrations_from_name(scenario_name):
             f"Emission file not found: {em_file}\n"
             f"Available scenarios should be in: {cscm_data_dir}"
         )
-    ih = input_handler.InputHandler({})
-    conc_data = input_handler.read_inputfile(conc_file)
-    em_data = ih.read_emissions(em_file)
-    return em_data, conc_data
+    return load_emissions_concentrations(em_file, conc_file)
 
 
 def load_emissions_concentrations(emissions_spec, concentrations_spec, verbose=False):
     """
     Load emissions and concentrations from files or DataFrames.
+
+    File inputs retain all available years. Emissions files use the CICERO-SCM
+    ``CO2_FF`` and ``CO2_AFOLU`` column names; DataFrames are passed through.
 
     Parameters
     ----------
@@ -123,11 +139,9 @@ def load_emissions_concentrations(emissions_spec, concentrations_spec, verbose=F
         if verbose:
             print("      → Using provided emissions DataFrame")
     elif isinstance(emissions_spec, str):
-        # TODO: Consider allowing optional keyword args to be sent for input_handler
-        # as current input handler with no arguments cuts the emissions data to
-        # 1750-2100-range if no other nyend and nystart arguments are given.
-        ih = input_handler.InputHandler({})
-        em_data = ih.read_emissions(emissions_spec)
+        em_data = input_handler.read_inputfile(emissions_spec).rename(
+            columns={"CO2": "CO2_FF", "CO2.1": "CO2_AFOLU"}
+        )
         if verbose:
             print(f"      → Loaded emissions from {os.path.basename(emissions_spec)}")
     else:
@@ -154,7 +168,7 @@ def load_emissions_concentrations(emissions_spec, concentrations_spec, verbose=F
     return em_data, conc_data
 
 
-def load_ssp_config(scenario="ssp245", nystart=1750, nyend=2100):
+def load_ssp_config(scenario="ssp245", nystart=1750, nyend=2100, cache_dir=None):
     """
     Load CICERO-SCM forcing data and create configuration for pattern scaling.
 
@@ -166,11 +180,15 @@ def load_ssp_config(scenario="ssp245", nystart=1750, nyend=2100):
     ----------
     scenario : str, optional
         SSP scenario name. Default is "ssp245".
-        Common options: "ssp126", "ssp245", "ssp370", "ssp585"
+        Common options: "ssp126", "ssp245", "ssp370", "ssp585", or a CMIP7
+        ScenarioMIP scenario such as "scen7-h".
     nystart : int, optional
         Start year for the simulation. Default is 1750.
     nyend : int, optional
         End year for the simulation. Default is 2100.
+    cache_dir : str, optional
+        Cache directory for CMIP7 forcing, passed to
+        :func:`load_emissions_concentrations_from_name`.
 
     Returns
     -------
@@ -193,7 +211,9 @@ def load_ssp_config(scenario="ssp245", nystart=1750, nyend=2100):
     print(f"📥 Loading CICERO-SCM forcing data for {scenario}...")
 
     # Load concentration data
-    scen_em, scen_conc = load_emissions_concentrations_from_name(scenario)
+    scen_em, scen_conc = load_emissions_concentrations_from_name(
+        scenario, cache_dir=cache_dir
+    )
 
     ssp_config = {
         "emstart": 1850,

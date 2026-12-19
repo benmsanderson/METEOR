@@ -3,9 +3,11 @@
 *Scoping document, 2026-10-02; revised 2026-10-16 to take IAM-FIRE as a
 consumer, 2026-11-18 to place v2 within a tiered design for downscaling
 (see [Downscaling and generative tiers](#downscaling-and-generative-tiers)),
-and again 2026-11-18 after stage 1's first tests (see
-[Stage 1 findings](#stage-1-findings)).
-Code references are to `base` at `2edad23`; IAM-FIRE references are
+again 2026-11-18 after stage 1's first tests (see
+[Stage 1 findings](#stage-1-findings)), and 2026-12-19 now that METEOR runs
+past 2100 and trains on CMIP7 (see [Runs past 2100](#runs-past-2100)).
+Code references are to `base` at `2edad23`, except in *Runs past 2100*, which
+refers to `base` at `160d933` and the `fastmip` branch at `fa48da6`; IAM-FIRE references are
 to [bc3LC/IAM-FIRE](https://github.com/bc3LC/IAM-FIRE) at `ad04771`.*
 
 ## Summary
@@ -57,6 +59,15 @@ does. And v1 gives every calendar month the same noise variance, which makes
 midlatitude summer temperature up to twice too variable; that is fixed first,
 by **seasonal scaling**, because the local coupling inherits it. See
 [Stage 1 findings](#stage-1-findings).
+
+METEOR now runs past 2100 (to 2150 for FastMIP, and in principle as far as
+the forcing goes), but everything the noise model learns still comes from
+1850–2100. So the variability, its seasonal scaling, the couplings and the
+precipitation transform are all extrapolated beyond 2100, and at warming
+levels the training never saw. Compound extremes are where that is most
+likely to go wrong. The fix the extremes work needs anyway also covers it:
+**distribution parameters that depend on global warming**, starting with
+precipitation's gamma transform. See [Runs past 2100](#runs-past-2100).
 
 ## Motivation
 
@@ -158,7 +169,8 @@ variability, its own random draws.
   (`noise_generator.py`). It fits 40 area-weighted EOFs to the variable's
   anomalies, then a VAR model (lag 2) on their principal components (with no
   exogenous term by default). It is trained on historical plus
-  the training scenario (`ssp245` by default), against the pattern model's
+  the training scenario (`ssp245` by default; for CMIP7, the scenario
+  experiment of the chosen scenario mode), against the pattern model's
   own warming for that scenario (`meteor_interface.py:500`); piControl, cut to
   its first 150 years (`cmip6_meteor_data_getter.py:679`), serves as the
   baseline for anomalies.
@@ -167,7 +179,8 @@ variability, its own random draws.
   held-out MPI-ESM1-2-LR members, regional summer temperature variability in
   the northern midlatitudes is 1.3–2× too large and winter variability too
   small. `seasonal_scaling` fixes this
-  ([PR 113](https://github.com/benmsanderson/METEOR/pull/113); off by default).
+  ([PR 113](https://github.com/benmsanderson/METEOR/pull/113); on by default
+  for every variable except precipitation).
 - **No noise beyond the modes:** the 40 EOFs are all there is. For
   precipitation they explain about half the anomaly variance.
 - **Non-Gaussian variables:** a per-month distribution transform (gamma for
@@ -447,6 +460,10 @@ own joint behaviour, on years held out from training.
   logged predictors), the gap between v1 and v2 is a single impact-relevant
   measure of what coupling buys. For CanESM5 and MPI-ESM1-2-LR, IAM-FIRE's
   own STITCHES and BASD run gives a fourth comparison.
+- **Warming level:** the joint exceedance ratio and the variance per calendar
+  month at higher warming (around +3 °C and +4 °C), against ssp585 and, where
+  they exist, the CMIP6 runs to 2300. Held-out years 1980–2040 alone cannot
+  show whether a coupling fitted on 1850–2100 holds after 2100.
 - **No regression:** with couplings off, v1 golden fixtures must pass
   unchanged.
 
@@ -497,6 +514,74 @@ package.
   10% too variable): its quantile map already corrects the monthly
   distribution. So scaling suits temperature; for precipitation's residual
   under a local coupling it still has to be checked.
+
+## Runs past 2100
+
+*Added 2026-12-19.* Until December, every run ended in 2100. Three PRs by
+Marit Sandstad, driven by FastMIP, remove that limit. The first is merged into
+`base`; the other two are merged into the `fastmip` branch, not yet `base`:
+
+- [PR 117](https://github.com/benmsanderson/METEOR/pull/117) separates the
+  simple climate model's run interval from the output window. The run ends
+  at `nyend`, which may lie after 2100, and the inputs must cover it.
+  Requests beyond the inputs fail instead of being padded.
+- [PR 119](https://github.com/benmsanderson/METEOR/pull/119) (`fastmip`) loosens the
+  remaining fixed years so that CMIP7 inputs fit.
+- [PR 121](https://github.com/benmsanderson/METEOR/pull/121) (`fastmip`) lets the
+  precipitation transform's reference end before the output window does
+  ([issue 120](https://github.com/benmsanderson/METEOR/issues/120): a CMIP7
+  scenario to 2150).
+
+[PR 116](https://github.com/benmsanderson/METEOR/pull/116) also trains on
+CMIP7, against each scenario's own forcing. `docs/prediction_years.md`
+documents the user-facing side.
+
+**What is extrapolated.** The forced response past 2100 is the same pattern
+scaling as before, driven by the simple model's global temperature. That is
+the most trustworthy part, though patterns fitted on a transient run do not
+include the slow warming of the deep ocean. The noise side learns everything
+from historical plus one scenario to 2100:
+
+- **The seasonal cycle's change**, as harmonics multiplied by global
+  temperature, so it keeps growing linearly with warming.
+- **Variability and its seasonal scaling**, fixed at their training values,
+  unless the noise model's exogenous global-temperature term is used.
+- **Couplings** (stage 1). How often hot summers are also dry can itself
+  change with warming, for example as soils dry out. This is the part most
+  likely to be wrong after 2100, and the one compound-extreme metrics depend
+  on most.
+- **The precipitation transform.** Its gamma distributions are fitted against
+  the model's own data in the output window, from the **training** scenario
+  (`ssp245` by default), not the scenario being run. On `base` a window past
+  2100 raises an error; with PR 121 it is fitted on the data up to 2100 only. That avoids the crash,
+  but precipitation's distribution, and so its wet and dry extremes, stops
+  changing in 2100 and reflects ssp245's climate rather than the scenario's.
+
+**What follows for v2.**
+
+1. **Distribution parameters that depend on warming.** Fit each calendar
+   month's gamma parameters for precipitation as smooth functions of global
+   temperature, from historical plus every available scenario, instead of
+   per output window. It is then defined at any warming level and for any
+   scenario, it ends the dependence on reference data covering the window,
+   and it has the same structure as the GEV with a warming covariate that
+   TXx needs in stage 2. It may also bear on the open precipitation
+   transform issues ([82](https://github.com/benmsanderson/METEOR/issues/82),
+   [85](https://github.com/benmsanderson/METEOR/issues/85),
+   [88](https://github.com/benmsanderson/METEOR/issues/88),
+   [90](https://github.com/benmsanderson/METEOR/issues/90)).
+   Extrapolation beyond the warming the training covered remains a fitting
+   question, and should be flagged rather than hidden.
+2. **Validate at higher warming**, not only on held-out years (see
+   [Validation](#validation)). The CMIP6 runs to 2300 are few, so ssp585 to
+   2100 provides most of the high-warming checks.
+3. **Couplings may need a warming term**, like the transform. That is a
+   finding to look for in stage 1's multi-model gate, not to build in
+   advance.
+4. **The calendar limit.** Pandas 2, which the Python 3.10 CI legs use,
+   cannot represent years after 2262 at nanosecond resolution, and nothing
+   in `src` checks for it yet. 2150 is fine; 2300 and 2500 need a clear
+   error on that path, or integer years or `cftime` for time coordinates.
 
 ## Downscaling and generative tiers
 
@@ -666,17 +751,33 @@ Stage 0 is the forced-response track and can run alongside stage 1.
    precipitation conditioned on temperature.
    - Gate: joint hot-dry exceedance ratios match CMIP6 for several models, and
      v1 fixtures pass with couplings off.
-   - Status (2026-11-18): component coupling built and failed the gate;
-     local coupling prototyped and close to passing on one model (see
-     [Stage 1 findings](#stage-1-findings)). Remaining, in order:
-     1. Seasonal scaling: merge
-        [PR 113](https://github.com/benmsanderson/METEOR/pull/113), and
-        decide whether it becomes the default for temperature.
-     2. Local coupling, with its residual, in the package and its bundles.
+   - Status (2026-12-19): component coupling built and failed the gate;
+     local coupling close to passing on one model (see
+     [Stage 1 findings](#stage-1-findings)). Both pieces are in open PRs,
+     rebased on `base`:
+     [PR 113](https://github.com/benmsanderson/METEOR/pull/113) (seasonal
+     scaling, on by default except for precipitation) and
+     [PR 115](https://github.com/benmsanderson/METEOR/pull/115) (local
+     coupling, which builds on it). Remaining, in order:
+     1. Review and merge PR 113. Making seasonal scaling the default for
+        temperature changes every published output and forces cached noise
+        models to retrain.
+     2. Review and merge PR 115, with the coupling off by default until the
+        gate passes.
      3. Check precipitation's seasonal-mean spread under the coupled model.
      4. Test the over-coupling in SES (detrended training anomalies).
      5. Run the gate on at least four models with large ensembles, e.g.
-        MPI-ESM1-2-LR, CanESM5, MIROC6 and ACCESS-ESM1-5.
+        MPI-ESM1-2-LR, CanESM5, MIROC6 and ACCESS-ESM1-5, including the
+        warming-level check.
+   - Consumers besides IAM-FIRE: the crop model (GGCMI emulator, now in
+     `meteor.impacts.ggcm`) is driven by growing-season temperature and
+     precipitation together, so it benefits from the coupling directly.
+     [Issue 111](https://github.com/benmsanderson/METEOR/issues/111) (model
+     biases entering the emulator) should be settled before crops are used
+     to show what coupling changes.
+   - Next, before stage 2: precipitation's gamma parameters as functions of
+     warming (see [Runs past 2100](#runs-past-2100)). It fixes the
+     transform for runs past 2100 and is the groundwork for Rx1day.
 2. **A third variable: TXx.** Add the annual hottest day, conditioned on summer
    temperature. It tests mixed time steps and GEV marginals, and is the most
    useful single extreme. One pass over each model's daily output extracts
@@ -729,6 +830,8 @@ Zenodo deposit.
       local coupling and its per-location residual.*
 - [ ] Should seasonal scaling become the default for temperature? It changes
       every published output and forces cached noise models to retrain.
+      *PR 113 proposes yes (every variable except precipitation); awaiting
+      review.*
 - [ ] Why does seasonal scaling make precipitation's seasonal means about 10%
       too variable, and should precipitation's residual be scaled under a
       local coupling?
@@ -754,6 +857,13 @@ Zenodo deposit.
       dry days? The models with all of IAM-FIRE's set are its ensemble.
 - [ ] Are about 250 samples per calendar month enough once couplings are
       added, or should more members be used?
+- [ ] Should the noise model train on more than one scenario (for example
+      historical, ssp126 and ssp585 together), so that warming-dependent
+      parameters span the warming range they are used over?
+- [ ] Do couplings change with warming in the ESMs, enough to need their own
+      warming term?
+- [ ] How far past 2100 should METEOR claim validity, and how should output
+      beyond its training warming be flagged to users and to meteor-view?
 - [ ] Can the IAM-FIRE authors share the GLM's observed predictors and fitted
       coefficients under a licence METEOR can ship, and their STITCHES and BASD
       predictors for CanESM5 and MPI-ESM1-2-LR for validation?
@@ -815,6 +925,10 @@ Risks:
 - **Forced seasonality scaled with global temperature alone** mis-scales
   humidity and radiation where CO₂ and aerosols drive them, and so
   mis-scales fire. Mitigation: the multi-driver patterns of stage 0.
+- **Silent extrapolation past 2100.** Runs past 2100 are now easy, and
+  nothing tells the user that the noise and the precipitation transform are
+  extrapolated. Mitigation: warming-dependent parameters, the warming-level
+  check, and flagging output beyond the training warming.
 - **Retraining cost.** v2 means one more full run across ~40 models, the large
   ones on a 32 GB machine.
 - **Downstream tiers pull the core off course.** Generative work is

@@ -61,9 +61,9 @@ def _monthly_sd(series):
     return np.array([series[..., months == m].std() for m in range(12)])
 
 
-def test_defaults_on_except_for_pr():
-    assert MeteorNoiseGenerator().seasonal_scaling is True
-    assert _get_default_config("tas")["seasonal_scaling"] is True
+def test_defaults_off():
+    assert MeteorNoiseGenerator().seasonal_scaling is False
+    assert _get_default_config("tas")["seasonal_scaling"] is False
     assert _get_default_config("pr")["seasonal_scaling"] is False
     assert _fit(seasonal_scaling=False).seasonal_sd is None
 

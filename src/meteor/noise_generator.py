@@ -97,7 +97,7 @@ class MeteorNoiseGenerator:
         lag_order=2,
         use_exog="none",
         weight_eofs=True,
-        seasonal_scaling=True,
+        seasonal_scaling=False,
     ):
         """
         Initialize the noise generator.
@@ -137,11 +137,15 @@ class MeteorNoiseGenerator:
             leading EOFs and pushing the global-mean-carrying structure into
             trailing (truncated) modes. Set False to recover the legacy
             unweighted behavior.
-        seasonal_scaling : bool, default True
+        seasonal_scaling : bool, default False
             Divide each gridcell's anomalies by their standard deviation for
             that calendar month before the EOF/VAR fit, and multiply generated
             anomalies by it again, so the noise has a seasonal cycle of
             variance. Without it every month gets the year-round variance.
+            Off by default: with 40 modes it brings regional seasonal-mean
+            variance close to the training data, but lowers the lag-1
+            autocorrelation of annual global-mean tas (about 0.45 to 0.2-0.3
+            in MPI-ESM1-2-LR and CanESM5). Never use it with a pr transform.
         """
         self.n_modes = n_modes
         self.lag_order = lag_order
@@ -1568,7 +1572,7 @@ def train_noise_model_from_cmip6(
     verbose=False,
     baseline_experiment="piControl",
     cache_filename_prefix="",
-    seasonal_scaling=True,
+    seasonal_scaling=False,
 ):
     """
     Train a noise generator from CMIP6 data.
@@ -1621,7 +1625,7 @@ def train_noise_model_from_cmip6(
         MeteorNoiseGenerator for details. Set False for legacy unweighted EOFs.
     verbose : bool, default False
         If True, prints variance decomposition statistics after fitting.
-    seasonal_scaling : bool, default True
+    seasonal_scaling : bool, default False
         Per-gridcell, per-calendar-month rescaling. See MeteorNoiseGenerator.
 
     Returns

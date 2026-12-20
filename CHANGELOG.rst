@@ -24,7 +24,7 @@ The changes listed in this file are categorised as follows:
     - Support concentration-driven and emissions-driven scenario modes for monthly ``tas`` and ``pr``, selecting a consistent member and grid across training experiments.
     - Keep CMIP7 processed data and trained model caches separate from CMIP6 caches, and trained models separate per scenario mode.
     - Fit CMIP7 models against the scenario's own CMIP7 forcing: ScenarioMIP emissions are downloaded on demand from Zenodo record 19243739 and converted to CICERO-SCM input (``meteor.cmip7_forcing``); ``scen7-*`` names also work as generation scenarios.
-- **Seasonal scaling of the noise** (``seasonal_scaling``, on by default except for pr): the noise is rescaled per gridcell and calendar month, so it has a seasonal cycle of variance. Changes tas output and invalidates cached tas noise models. Files that use it are written as schema version 2
+- **Seasonal scaling of the noise** (``seasonal_scaling``, off by default): the noise is rescaled per gridcell and calendar month, so it has a seasonal cycle of variance. It brings regional seasonal-mean variance closer to the training model but weakens the year-to-year persistence of global-mean tas, so it is opt-in. Not for pr. Files that use it are written as schema version 2.
 
 - **GGCMI Phase 2 crop yield impacts** in ``src/meteor/impacts/ggcm/`` for emulating global gridded crop model yield responses (Franke et al., 2020)
     - 34-term third-order polynomial emulator over CO₂, temperature, precipitation, and nitrogen inputs (``coefficients.py``)

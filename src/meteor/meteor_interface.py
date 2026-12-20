@@ -81,10 +81,11 @@ def _resolve_training_configs(variables, training_scenario, variable_configs):
     Build each variable's training config: defaults, then the method's
     training scenario, then ``variable_configs``.
 
-    A coupling parent gets seasonal scaling unless ``variable_configs`` sets
-    it for that variable: the local coupling regresses on the parent's scaled
-    anomalies, and without scaling the parent's summer variance, and the
-    coupled term with it, is inflated.
+    A coupled variable and its parent both get seasonal scaling unless
+    ``variable_configs`` sets it for that variable. Without it the parent's
+    summer variance, and the coupled term with it, is inflated, and the
+    child over-couples (2 of 11 AR6 regions inside the ESM's range instead
+    of 9 in MPI-ESM1-2-LR).
     """
     variable_configs = variable_configs or {}
     configs = {}
@@ -94,12 +95,15 @@ def _resolve_training_configs(variables, training_scenario, variable_configs):
             config["training_scenario"] = training_scenario
         config.update(variable_configs.get(variable, {}))
         configs[variable] = config
-    for config in configs.values():
+    for variable, config in configs.items():
         parent = config.get("coupling_parent")
-        if parent in configs and "seasonal_scaling" not in variable_configs.get(
-            parent, {}
-        ):
-            configs[parent]["seasonal_scaling"] = True
+        if parent is None:
+            continue
+        for name in (variable, parent):
+            if name in configs and "seasonal_scaling" not in variable_configs.get(
+                name, {}
+            ):
+                configs[name]["seasonal_scaling"] = True
     return configs
 
 

@@ -57,7 +57,8 @@ precipitation link is local, so coupling the two variables' global EOFs, as
 first proposed, recovers almost none of it; a **local coupling** in grid space
 does. And v1 gives every calendar month the same noise variance, which makes
 midlatitude summer temperature up to twice too variable; that is fixed first,
-by **seasonal scaling**, because the local coupling inherits it. See
+by **seasonal scaling**, because the local coupling inherits it. Scaling costs
+global-mean persistence, so it is opt-in. See
 [Stage 1 findings](#stage-1-findings).
 
 METEOR now runs past 2100 (to 2150 for FastMIP, and in principle as far as
@@ -179,8 +180,9 @@ variability, its own random draws.
   held-out MPI-ESM1-2-LR members, regional summer temperature variability in
   the northern midlatitudes is 1.3–2× too large and winter variability too
   small. `seasonal_scaling` fixes this
-  ([PR 113](https://github.com/benmsanderson/METEOR/pull/113); on by default
-  for every variable except precipitation).
+  ([PR 113](https://github.com/benmsanderson/METEOR/pull/113); opt-in,
+  because it weakens the persistence of global-mean temperature; see
+  [Stage 1 findings](#stage-1-findings)).
 - **No noise beyond the modes:** the 40 EOFs are all there is. For
   precipitation they explain about half the anomaly variance.
 - **Non-Gaussian variables:** a per-month distribution transform (gamma for
@@ -514,6 +516,18 @@ package.
   10% too variable): its quantile map already corrects the monthly
   distribution. So scaling suits temperature; for precipitation's residual
   under a local coupling it still has to be checked.
+- **But scaling costs global-mean persistence** (checked 2026-12-20,
+  MPI-ESM1-2-LR and CanESM5, 40 realizations × 150 years against piControl).
+  The lag-1 autocorrelation of annual global-mean temperature falls from
+  0.44/0.32 (piControl 0.45/0.40) to 0.32/0.18. Scaling after the EOFs
+  instead keeps persistence but makes regions 15–20% too variable. Scaling
+  the shape only, plus independent local noise, keeps persistence at 40 modes
+  but leaves regions low (60–74% within range); at 80 modes it fits regions
+  (84–91%) but loses persistence (0.28/0.14). Persistence falls whenever one
+  VAR(2) carries more or weaker modes. Annual global-mean variance is 70–90%
+  of piControl in every variant, so that gap is older than scaling. Hence
+  scaling is opt-in, and the leading, low-frequency modes need their own
+  treatment.
 
 ## Runs past 2100
 
@@ -756,12 +770,10 @@ Stage 0 is the forced-response track and can run alongside stage 1.
      [Stage 1 findings](#stage-1-findings)). Both pieces are in open PRs,
      rebased on `base`:
      [PR 113](https://github.com/benmsanderson/METEOR/pull/113) (seasonal
-     scaling, on by default except for precipitation) and
+     scaling, opt-in) and
      [PR 115](https://github.com/benmsanderson/METEOR/pull/115) (local
      coupling, which builds on it). Remaining, in order:
-     1. Review and merge PR 113. Making seasonal scaling the default for
-        temperature changes every published output and forces cached noise
-        models to retrain.
+     1. Review and merge PR 113. Off by default, it changes no output.
      2. Review and merge PR 115, with the coupling off by default until the
         gate passes.
      3. Check precipitation's seasonal-mean spread under the coupled model.
@@ -830,8 +842,9 @@ Zenodo deposit.
       local coupling and its per-location residual.*
 - [ ] Should seasonal scaling become the default for temperature? It changes
       every published output and forces cached noise models to retrain.
-      *PR 113 proposes yes (every variable except precipitation); awaiting
-      review.*
+      *Not yet: it weakens global-mean persistence (see Stage 1 findings).
+      PR 113 makes it opt-in. Revisit once the leading modes get their own
+      low-frequency treatment.*
 - [ ] Why does seasonal scaling make precipitation's seasonal means about 10%
       too variable, and should precipitation's residual be scaled under a
       local coupling?

@@ -683,6 +683,62 @@ people ask for on the monthly state gives coefficients that ship in browser
 bundles. The browser then has daily-derived indices for the cost of a matrix
 multiply, and anyone who needs the daily fields themselves runs the mapper.
 
+### A local coarse-to-fine operator, served as tiles
+
+*Scoped 2026-12-20; experiment under way.* A refined EOF basis is the native
+way to give the core finer output: a realization is its PCs, so any
+resolution is the same PCs times a finer spatial basis, and the browser
+fetches only the tiles in view, at the zoom level in view, as a web map
+does. Storing refined EOFs directly is costly, though: about 200 bytes per
+fine cell, variable and ESM (about 30 GB per variable and ESM for global land
+at 1 km), and every change to the core's basis (mode count, seasonal scaling,
+low-frequency treatment) would invalidate every tile.
+
+The proposed alternative stores, for each fine cell, a few weights on the
+3×3 or 5×5 coarse cells around it, fitted by regressing fine observations on
+the same observations coarsened. The browser forms the coarse field from the
+PCs and the core's EOFs and applies the operator. Applied to the EOFs, the
+operator *is* a refined basis, but it is smaller, does not depend on the
+noise basis, and if fitted on a common coarse grid can be shared across
+ESMs. Each operator is corrected so its fine values average exactly to their
+coarse cell, so the core stays the truth at its own scale. Single-file tile
+archives (e.g. PMTiles) can be served from static hosting.
+
+**Experiment.**
+
+- *Questions:* how much of the fine-scale monthly anomaly is a linear
+  function of nearby coarse anomalies; how large a neighbourhood is needed,
+  and whether it must vary with season; the size and correlation length of
+  the leftover; whether a common 1° grid works as well as each ESM's grid.
+- *Data:* temperature from ERA5-Land (0.1°, monthly, 2000–2023, on disk),
+  trained on 2000–2015 and tested on 2016–2023. Not ERA5-Land precipitation,
+  which is ERA5's interpolated; CHIRPS (0.05°, gauge-blended) or CHELSA
+  instead. ERA5-Land's fine temperature detail is partly a static elevation
+  correction, so it overstates what the operator explains; stations (e.g.
+  ECA&D) check the leftover where they are dense.
+- *Coarse grids:* MPI-ESM1-2-LR's (about 1.9°) and a common 1°, as land-only
+  means. Anomalies remove each month's climatology and a linear trend at both
+  scales; precipitation as a fraction of climatology.
+- *Variants:* A, bilinear interpolation (the change-factor baseline); B, the
+  parent cell scaled; C, a 3×3 neighbourhood fixed through the year; D, 3×3
+  with two seasonal harmonics; E, 5×5. Ridge regression per fine cell, with
+  weights smooth across the year.
+- *Measures on test years:* explained variance by region, season, terrain
+  roughness and distance from the coast; the gain over A (the decision
+  number); lost spread; the leftover's SD and variogram; the operator applied
+  to the coarse 2000–2023 trend against the fine trend (does a map fitted on
+  anomalies hold under warming?); bytes per cell, and the loss with 8-bit
+  weights.
+- *Thresholds, set before looking:* for temperature, C or D explains at least
+  90% in most land cells and clearly beats A in mountains and along coasts.
+  For precipitation, none yet.
+- *Out of scope:* daily data, the baseline and bias choice, fine forced
+  patterns beyond the trend check, the tile format and the browser.
+
+If the operator clearly beats interpolation, it replaces change factors as
+the light tier and can move ahead of stage 5, since it does not depend on the
+noise chain. If not, change factors stay.
+
 **What would make v2 redundant.** Only an end-to-end generative emulator,
 mapping global temperature and forcing directly to daily, high-resolution
 fields. That would replace METEOR as a whole, giving up its speed,

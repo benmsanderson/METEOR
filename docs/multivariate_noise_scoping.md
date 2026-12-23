@@ -1,14 +1,16 @@
 # METEOR v2: a multivariate noise model — scoping
 
-*Scoping document, 2026-10-02; revised 2026-10-16 to take IAM-FIRE as a
-consumer, 2026-11-18 to place v2 within a tiered design for downscaling
-(see [Downscaling and generative tiers](#downscaling-and-generative-tiers)),
-again 2026-11-18 after stage 1's first tests (see
-[Stage 1 findings](#stage-1-findings)), and 2026-12-19 now that METEOR runs
-past 2100 and trains on CMIP7 (see [Runs past 2100](#runs-past-2100)).
+*Scoping document, 2026-10-02; revised 2026-11-18 to place v2 within a
+tiered design for downscaling (see
+[Downscaling and generative tiers](#downscaling-and-generative-tiers)) and
+after stage 1's first tests (see [Stage 1 findings](#stage-1-findings)),
+2026-12-19 now that METEOR runs past 2100 and trains on CMIP7 (see
+[Runs past 2100](#runs-past-2100)), and 2026-12-23 with the
+[light-tier findings](#light-tier-findings) and with crops, drought and an
+empirical fire model replacing IAM-FIRE as the consumers (see
+[Consumers](#consumers)).
 Code references are to `base` at `2edad23`, except in *Runs past 2100*, which
-refers to `base` at `160d933` and the `fastmip` branch at `fa48da6`; IAM-FIRE references are
-to [bc3LC/IAM-FIRE](https://github.com/bc3LC/IAM-FIRE) at `ad04771`.*
+refers to `base` at `160d933` and the `fastmip` branch at `fa48da6`.*
 
 ## Summary
 
@@ -31,15 +33,13 @@ annual heat extreme (hottest day of the year, TXx) is the proposed third,
 because it tests the design's hardest part: mixing monthly and annual time
 steps.
 
-v2 also has a first named consumer: **IAM-FIRE**, the burned-area and
-fire-emissions emulator of the Basque Centre for Climate Change (BC3). Its
-climate predictors fix which variables v2 adds for fire (humidity, a monthly
-dry-day count, surface solar radiation) and in what form. They also show that
-v2 is not only a noise project. IAM-FIRE depends first on the **forced** change
-in each month, which v1 does not cleanly separate, and only then on
-variability. So v2 runs as two tracks: a forced-response track, which can start
-on v1 and gives IAM-FIRE its mean projections, and the noise chain, which
-gives it realistic year-to-year fire.
+v2's first consumers are cheap to run on every realization: the **crop
+emulator** already in METEOR, a monthly **drought index**, and a **lightweight
+empirical fire model** of our own (see [Consumers](#consumers)). IAM-FIRE, the
+earlier anchor, is too heavy to run across METEOR's ensembles. All three depend
+first on the **forced** change in each month, which v1 does not cleanly
+separate, and then on coupled variability. So v2 runs as two tracks: a
+forced-response track, which can start on v1, and the noise chain.
 
 v2 is also the precursor to spatial and temporal downscaling, not something
 downscaling would replace. Downscaling refines a large-scale state; it cannot
@@ -60,6 +60,12 @@ midlatitude summer temperature up to twice too variable; that is fixed first,
 by **seasonal scaling**, because the local coupling inherits it. Scaling costs
 global-mean persistence, so it is opt-in. See
 [Stage 1 findings](#stage-1-findings).
+
+The light spatial tier has been tested (see
+[Light-tier findings](#light-tier-findings)). A small local operator beats
+interpolation for temperature; for precipitation it only ties with change
+factors, which stay. The next step is back in the core: the multi-model test
+of the hot-dry coupling.
 
 METEOR now runs past 2100 (to 2150 for FastMIP, and in principle as far as
 the forcing goes), but everything the noise model learns still comes from
@@ -82,7 +88,7 @@ on weather finer than a monthly mean.
 | Heating, cooling and growing degree days | Monthly temperature | Yes: `meteor.impacts` already has heating and cooling degree days |
 | Hot-and-dry seasons, crop stress | Temperature and precipitation **together** | Wrong: their variability is uncorrelated, so joint events are too rare |
 | Hottest day, wettest day (TXx, Rx1day) | Daily data | No |
-| Burned area and fire emissions (IAM-FIRE) | Monthly temperature, humidity, solar radiation and precipitation, and daily dry-day counts, together | No: see below |
+| Fire weather | Temperature and precipitation **together**, with memory of recent months; humidity and wind improve it | No: see [Consumers](#consumers) |
 | Heat stress (WBGT) | Temperature and humidity | No |
 | Soil-moisture drought | Soil moisture, with long memory | No |
 
@@ -97,59 +103,42 @@ reference for how much that dependence matters. METEOR v1 gives a ratio of
 about 1 everywhere, by construction. The crop model (`cropmodel` branch) is
 driven by exactly these growing-season heat-and-drought combinations.
 
-## A consumer: IAM-FIRE
+## Consumers
 
-IAM-FIRE (repository above; inputs at
-[doi:10.5281/zenodo.20312037](https://doi.org/10.5281/zenodo.20312037))
-projects burned area and fire carbon emissions for IAM scenarios. Today it
-gets its climate from a chain of heavy tools: STITCHES (Tebaldi et al. 2022)
-recombines one ESM's archived daily output to follow a scenario's global
-temperature, then BASD (ISIMIP3BASD, Lange 2019) bias-adjusts and downscales it
-to W5E5 at 0.5°, daily. It has been run for two ESMs, CanESM5 and
-MPI-ESM1-2-LR, both among METEOR's models. METEOR would replace that chain,
-for any of its models, in minutes rather than HPC campaigns.
+METEOR's strength is many cheap realizations, so a good consumer runs in
+seconds or less per realization, uses the coupled monthly state, and can be
+checked against ESM or observed output.
 
-**What the fire model needs.** Burned area comes from a binomial GLM with a
-logit link and 14 coefficients (`code/python/IF_glm_model.py`), fitted to the
-**time-mean** of observed predictors over 2002–2019 at 0.5°, and then applied
-year by year. Its climate predictors:
+| Consumer | Driven by | What it asks of v2 | Status |
+| --- | --- | --- | --- |
+| **Crops** (GGCMI emulator, `meteor.impacts.ggcm`) | Growing-season temperature and precipitation together | Coupling; forced change per month; a baseline free of ESM bias ([issue 111](https://github.com/benmsanderson/METEOR/issues/111)) | Built |
+| **Drought** (e.g. SPEI) | Monthly temperature and precipitation, accumulated over months | Coupling; persistence | Not started |
+| **Fire** (our own, below) | Temperature, current and recent precipitation; later humidity and wind | Coupling; memory across months | Scoped, not started |
 
-| Predictor | How IAM-FIRE computes it | Inputs |
-| --- | --- | --- |
-| VPD (log) | Annual maximum of monthly vapour-pressure deficit | Monthly `tas`, `hurs` |
-| Dry days (log) | Annual maximum of the monthly count of days with ≤ 1 mm | Daily `pr` |
-| Dry-day seasonality (log, and its square) | (max − min) / mean of that year's 12 monthly counts | Daily `pr` |
-| Precipitation (log) | Mean monthly total | Monthly `pr` |
-| GPP (log) | P-model (pyrealm; Stocker et al. 2020), monthly, with fAPAR held at its climatology | Monthly `tas`, VPD, `rsds`, CO₂ |
+**A lightweight empirical fire model**, in two layers:
 
-The rest of the GLM is land use (grassland, cropland), the human development
-index, grazing pressure and terrain, which come from the IAM and static
-layers, not from METEOR. Fire emissions are burned area times fuel
-consumption, which IAM-FIRE scales with annual-mean VPD, so they need nothing
-new. Wind is computed but is not in the fitted model.
+1. **Fire weather (the main product).** Monthly statistics of the Canadian
+   Fire Weather Index (monthly mean, days above a danger threshold),
+   regressed per calendar month, and per grid cell or biome, on that month's
+   temperature and precipitation and on precipitation in the previous 1–3
+   months. Trained on fire weather computed from ERA5. It leaves out fuel and
+   people, ships as coefficients, and runs in the browser. Humidity and wind
+   are added only if they earn their place.
+2. **Burned area (experimental).** A GLM per biome on satellite burned area
+   (e.g. GFED5 or FireCCI), with fire weather, a fuel proxy (precipitation over
+   the past 6–12 months) and human controls (cropland, population). The record
+   is short and land use is changing, so projections are conditional on fixed
+   human factors, and must say so.
 
-**What that means for v2.** Five requirements follow, each picked up below.
+*First experiment, the cheapest useful one:* how much of ERA5 fire weather's
+year-to-year variability do temperature and precipitation alone explain, on
+held-out years? That decides how urgent humidity and wind are.
 
-1. **Forced change month by month.** The annual maximum of monthly VPD and
-   the seasonality of dry days depend on how each month changes, not the
-   annual mean. This is the largest gap, and it is in the forced response, not
-   the noise (see *Forced response* below).
-2. **Humidity, coupled to temperature.** VPD is a nonlinear function of
-   temperature and humidity together, so humidity has to come with its
-   covariance with temperature. That is exactly what the chain provides; with
-   it, VPD is computed from generated `tas` and `hurs` rather than emulated
-   as its own field, and humidity is reused for heat stress.
-3. **A monthly derived index.** The dry-day count needs daily precipitation
-   that METEOR will not generate. It is emulated directly, as a monthly
-   variable conditioned on the same month's precipitation: without that
-   coupling a wet month could come out full of dry days.
-4. **Several drivers for humidity and radiation.** VPD is IAM-FIRE's main
-   climate driver, and land humidity falls partly because CO₂ closes plant
-   stomata, not only because of warming; surface solar radiation is
-   aerosol-dominated.
-5. **Changes, not levels.** The GLM uses logs of absolute values, fitted on
-   observations. The consistent input is the observed predictor plus METEOR's
-   change in that predictor (see *Implications* below).
+**IAM-FIRE** ([bc3LC/IAM-FIRE](https://github.com/bc3LC/IAM-FIRE)) was the
+first consumer in earlier drafts. It remains a possible downstream user of
+METEOR's output, but no stage or gate depends on it. Its needs (monthly
+humidity, solar radiation, dry-day counts) are recorded in this document's
+history at `3b5d3a5`.
 
 ## Current design (v1)
 
@@ -220,7 +209,7 @@ its own. v2 should keep all three properties.
    be able to carry its own set of variables.
 7. **Separable forced seasonality.** A consumer must be able to get the forced
    change in each calendar month, without variability, as cheaply as the
-   annual forced response. IAM-FIRE's mean projections need nothing else.
+   annual forced response. Mean impact projections need nothing else.
 
 ## Kinds of variable
 
@@ -236,8 +225,8 @@ The variables worth adding differ in ways a single model has to accommodate.
 | Derived indices | Fire Weather Index, WBGT | The index emulated directly, because the daily inputs needed to compute it are not available |
 | Circulation, for conditioning | psl (sea-level pressure), or a few of its EOFs | Carried for what it tells later variables and downstream tiers, not for display: a warm, dry month can come from a blocking high or from scattered convection, and only circulation tells them apart |
 
-Statistics *across* a year's months, such as IAM-FIRE's annual-maximum VPD,
-annual-maximum dry-day count and dry-day seasonality, are not variables:
+Statistics *across* a year's months, such as the annual maximum of a monthly
+index or its seasonality, are not variables:
 they are computed from the 12 generated months, so they inherit the monthly
 fields' coupling and need no marginal of their own.
 
@@ -344,10 +333,9 @@ precipitation alone) is unchanged. Physically, circulation drives both, so
 moving it ahead of precipitation is an option once stage 1 has passed; it
 would change precipitation's parents and so need precipitation refitted.
 
-Items 4–6 are IAM-FIRE's. The earlier draft's annual fire-season length,
-given temperature, humidity and precipitation, is dropped: IAM-FIRE's
-predictors cover fire with monthly variables, and a fire-season index can
-be computed from them if it is wanted.
+Items 4–6 are no longer urgent: they were placed for IAM-FIRE. Crops, drought
+and the first version of fire weather need only items 1 and 2. What comes next
+follows what the consumers turn out to lack.
 
 ```mermaid
 flowchart LR
@@ -373,13 +361,10 @@ flowchart LR
   pr --> rx1
   classDef stage1 stroke-width:3px
   class tas,pr stage1
-  classDef fire stroke-dasharray:4 2
-  class ndd,hurs,rsds fire
 ```
 
 Arrows show only the generation order; each box lists all the variables it is
-conditioned on. Stage 1 (bold) is temperature and precipitation; dashed boxes
-are the variables IAM-FIRE needs. Sea-level pressure is not shown in any
+conditioned on. Stage 1 (bold) is temperature and precipitation. Sea-level pressure is not shown in any
 browser view; it is there to condition later variables and downstream tiers.
 
 **Estimation** (component coupling; the local form is above).
@@ -411,7 +396,7 @@ each model's own daily behaviour, and is where the per-model descriptors the
 mapper needs come from.
 
 **Forced response.** Each variable keeps its own pattern scaling, extended in
-two ways that IAM-FIRE needs.
+two ways.
 
 - **Forced seasonality, made explicit.** In v1 the forced change in the
   seasonal cycle lives inside the noise model's harmonics (see *Current
@@ -421,8 +406,8 @@ two ways that IAM-FIRE needs.
   v2 should decide where forced seasonality lives: either kept in the noise
   bundle but documented and exported as a forced component of its own, or
   moved into the pattern model as monthly or harmonic patterns, which would
-  also let it scale with more than global temperature. Either way, IAM-FIRE's
-  mean projections need only this component plus the annual pattern.
+  also let it scale with more than global temperature. Either way, mean
+  impact projections need only this component plus the annual pattern.
 - **Several drivers.** Variables that need it scale with more than one
   driver: aerosol forcing for solar radiation; CO₂ concentration, as well as
   warming, for humidity and soil moisture over land.
@@ -455,13 +440,11 @@ own joint behaviour, on years held out from training.
 - **Annual indices:** the distribution of TXx and Rx1day against the model's
   own daily-derived values, including their change with warming.
 - **Forced seasonality:** the change in each calendar month's mean, against
-  the ESM's own scenario runs, for each variable IAM-FIRE uses.
-- **Burned area, end to end:** IAM-FIRE's GLM run on predictors from three
-  sources, on held-out years: the ESM's own output, METEOR v1 (independent
-  noise) and METEOR v2 (coupled). Because the GLM is nonlinear (logit link,
-  logged predictors), the gap between v1 and v2 is a single impact-relevant
-  measure of what coupling buys. For CanESM5 and MPI-ESM1-2-LR, IAM-FIRE's
-  own STITCHES and BASD run gives a fourth comparison.
+  the ESM's own scenario runs, for each variable.
+- **Impacts, end to end:** crop yields, and later fire weather, computed from
+  three sources on held-out years: the ESM's own output, METEOR v1 (independent
+  noise) and METEOR v2 (coupled). The gap between v1 and v2 measures what
+  coupling buys for impacts.
 - **Warming level:** the joint exceedance ratio and the variance per calendar
   month at higher warming (around +3 °C and +4 °C), against ssp585 and, where
   they exist, the CMIP6 runs to 2300. Held-out years 1980–2040 alone cannot
@@ -657,8 +640,7 @@ reference for checking a mapper's daily statistics.
 **Spatial downscaling.** Options, cheapest first:
 
 - **Change factors** onto an observed climatology (W5E5 at 0.5°, CHELSA at
-  1 km, ERA5-Land at 9 km). Already the plan for `meteor.impacts.fire`, and
-  the baseline every other option has to beat.
+  1 km, ERA5-Land at 9 km). The baseline every other option has to beat.
 - **Quantile (delta) mapping** (Cannon et al. 2015; ISIMIP3BASD, Lange 2019;
   open-source implementations in xclim and ibicus). Applied one variable at a
   time it weakens dependence between variables, which undoes v2's coupling;
@@ -685,7 +667,8 @@ multiply, and anyone who needs the daily fields themselves runs the mapper.
 
 ### A local coarse-to-fine operator, served as tiles
 
-*Scoped 2026-12-20; experiment under way.* A refined EOF basis is the native
+*Scoped 2026-12-20; tested 2026-12-23, see
+[Light-tier findings](#light-tier-findings).* A refined EOF basis is the native
 way to give the core finer output: a realization is its PCs, so any
 resolution is the same PCs times a finer spatial basis, and the browser
 fetches only the tiles in view, at the zoom level in view, as a web map
@@ -704,7 +687,7 @@ ESMs. Each operator is corrected so its fine values average exactly to their
 coarse cell, so the core stays the truth at its own scale. Single-file tile
 archives (e.g. PMTiles) can be served from static hosting.
 
-**Experiment.**
+**Experiment, as planned.** The findings list what was changed.
 
 - *Questions:* how much of the fine-scale monthly anomaly is a linear
   function of nearby coarse anomalies; how large a neighbourhood is needed,
@@ -735,9 +718,88 @@ archives (e.g. PMTiles) can be served from static hosting.
 - *Out of scope:* daily data, the baseline and bias choice, fine forced
   patterns beyond the trend check, the tile format and the browser.
 
-If the operator clearly beats interpolation, it replaces change factors as
-the light tier and can move ahead of stage 5, since it does not depend on the
-noise chain. If not, change factors stay.
+*Decision rule, set in advance:* if the operator clearly beats interpolation, it
+replaces change factors as the light tier; if not, change factors stay.
+
+### Light-tier findings
+
+Fitted on observations coarsened to a common 1° land grid, scored on years
+held out of the fit: ERA5-Land temperature (0.1°, trained 2000–2015, tested
+2016–2023) and CHIRPS precipitation (0.05°, 50°S–50°N, trained 1981–2010, tested
+2011–2023). Every variant is corrected so its fine values average to the 1°
+cell.
+
+*Changed from the plan:* only the common 1° grid was tested; the seasonal and
+5×5 variants were not taken global. A **continuous-input** operator was added,
+which takes its inputs from the interpolated coarse field, so its inputs do not
+jump at cell edges.
+
+Total explained variance turned out to be a poor score. Interpolation already
+passes the 90% threshold set in advance (median R² 0.99 for temperature),
+because most of the variance is coarse and is given to every method. The scores
+below use only the **detail below 1°**: the anomaly minus its 1° cell mean.
+*Variance kept* is the method's fine variance divided by the observed; 1 is
+right. *Seams* compares jumps across 1° cell edges with jumps elsewhere; the
+observations give 1.00 for temperature and 1.35 for precipitation.
+
+| | R² | Variance kept | Seams | R² for the observed trend |
+| --- | --- | --- | --- | --- |
+| Temperature: interpolation | 0.47 | 0.44 | 1.24 | 0.29 |
+| Temperature: 3×3 operator | 0.64 | 0.67 | 1.51 | 0.43 |
+| Temperature: continuous-input operator | 0.61 | 0.61 | 1.06 | 0.40 |
+| — with random field | 0.39 | 0.83 | 1.04 | |
+| Precipitation: change factor | 0.52 | 0.51 | 1.11 | 0.40 |
+| Precipitation: 3×3 operator | 0.48 | 0.55 | 1.60 | 0.48 |
+| Precipitation: continuous-input operator | 0.49 | 0.52 | 1.11 | 0.47 |
+| — with random field | 0.16 | 0.85 | 1.08 | |
+
+- **Temperature: use the continuous-input operator.** It beats interpolation in
+  every terrain class and avoids the 3×3 operator's visible seams.
+- **Precipitation: keep change factors.** The operators are slightly worse
+  against CHIRPS, and better at stations by too little to matter (below). They
+  follow the observed trend somewhat better, which is the one argument for
+  revisiting this.
+- **Any deterministic map is too smooth**, keeping about half to two-thirds of
+  the fine variance. A random field with the residual's size and spatial scales
+  brings this to 0.83–0.85 without adding seams. It lowers R² by design, so it
+  is for realistic single realizations, not for best estimates. Its size must
+  be learned from cross-validated residuals, which are 7–16% larger than
+  in-sample ones. It is still too weak, by 11–12% overall and 32% for temperature in
+  high mountains.
+- **At stations the gain in anomalies is small.** Median R², test years:
+
+  | | 1° cell | Change factor or interpolation | Continuous-input operator | Gridded dataset itself |
+  | --- | --- | --- | --- | --- |
+  | Temperature (6,360 stations) | 0.886 | 0.889 | 0.891 | 0.888 |
+  | Precipitation (10,789 stations) | 0.691 | 0.727 | 0.730 | 0.761 |
+
+  Fitting the temperature operator to each station instead raises mountain R²
+  from 0.80 to 0.85, so the gridded training data are a limit too. The
+  precipitation scores are not independent, since CHIRPS blends in gauges, and
+  92% of those stations are in North America and Australia.
+- **Trends carry over in part.** Weights fitted on detrended anomalies beat the
+  baseline for the observed trend, but understate its fine detail by about
+  half. Detail below 1° is 4% of the temperature trend's spatial variance over
+  all land, and 45% in high mountains. These trends are short and partly natural
+  variability, so this is weak evidence about strong warming; that needs
+  high-resolution model runs.
+
+**What follows for v2.**
+
+1. The light tier is an observed fine climatology, plus the continuous-input
+   operator for temperature or change factors for precipitation, plus an
+   optional random field.
+2. Random fields must not be drawn independently for each variable, or fine
+   detail would weaken the hot-dry link that stage 1 builds. Not yet designed.
+3. The random-field method is a candidate for the local coupling's
+   per-location residual, which needs spatial correlation (see *Open
+   questions*). Not yet tried on an ESM grid.
+4. Output should say that fine-scale change is understated, above all in
+   mountains.
+
+*Not tested:* ESM grids, a second precipitation dataset, a precipitation
+operator that cannot go negative (0.5% of cell-months do now, 1% with the
+random field), and 8-bit weights.
 
 **What would make v2 redundant.** Only an end-to-end generative emulator,
 mapping global temperature and forcing directly to daily, high-resolution
@@ -783,40 +845,27 @@ variables together from one random stream.
   hot-and-dry summer"), and how often today's 1-in-20 event happens at each
   warming level.
 
-**A fire impact module.** IAM-FIRE's scoring becomes `meteor.impacts.fire`, an
-`ImpactCalculator` beside degree days and crops:
-
-- **The GLM, frozen:** its 14 coefficients stored as data, not refitted on
-  every run as IAM-FIRE does now. That is small enough for meteor-view.
-- **Predictors by the delta method:** each predictor is computed from METEOR
-  on the ESM grid, as a change from 2002–2019, regridded to 0.5° and added to
-  the observed predictor that the GLM was fitted on. Bias in the ESM's own
-  climate then drops out, which BASD otherwise handles, and the observed
-  predictor already includes the effect of observed variability.
-- **GPP:** the P-model (pyrealm, an optional dependency), monthly and per
-  cell, with CO₂ from CICERO-SCM for the same scenario, so temperature and
-  CO₂ come from one model run.
-- **Fuel consumption:** IAM-FIRE's biome and fuel-load tables, scaled by VPD
-  as it does.
-- **Non-climate inputs:** land use, human development index, grazing pressure
-  and terrain, from the scenario, not from METEOR (see *Open questions*).
+**A fire impact module.** The empirical fire model (see
+[Consumers](#consumers)) becomes `meteor.impacts.fire`, an `ImpactCalculator`
+beside degree days and crops. It is stored as regression coefficients, small
+enough for meteor-view. If it is fitted on observations, it needs METEOR's
+anomalies added to the observed climatology, as the light tier provides.
 
 ## Staging
 
 v2 lands in stages, each with a gate that must pass before the next starts.
-Stage 0 is the forced-response track and can run alongside stage 1.
+Stage 0 is the forced-response track and can run alongside stage 1. If effort
+is limited, stage 1's multi-model gate comes first: its result could change
+the design, and stage 0's cannot.
 
-0. **Forced seasonality and IAM-FIRE's forced patterns, on v1.** Settle where
-   the forced seasonal cycle lives (see *Forced response*), and fit forced
-   patterns for humidity, solar radiation and the dry-day count, each with
-   the drivers it needs. Requirement 3 already allows a variable to be added
-   with a forced pattern and no noise. Then build `meteor.impacts.fire`
-   with the delta method.
-   - Gate: each forced monthly change matches the ESM's own scenario runs,
-     and burned area from METEOR's forced response tracks burned area from
-     the ESM's own output, decade by decade.
-   - Delivers: mean burned-area and emission projections from IAM-FIRE for
-     every METEOR model with these variables, for any emissions scenario.
+0. **Forced seasonality and change factors, on v1.** Settle where the forced
+   seasonal cycle lives (see *Forced response*), and add METEOR's changes to an
+   observed climatology, so that impacts start from an unbiased baseline.
+   - Gate: each forced monthly change matches the ESM's own scenario runs, and
+     crop yields no longer inherit the ESM's bias
+     ([issue 111](https://github.com/benmsanderson/METEOR/issues/111)).
+   - Delivers: mean crop projections from an observed baseline, for every
+     METEOR model and any emissions scenario.
 1. **The mechanism, with temperature and precipitation.** Build the chain with
    precipitation conditioned on temperature.
    - Gate: joint hot-dry exceedance ratios match CMIP6 for several models, and
@@ -837,12 +886,13 @@ Stage 0 is the forced-response track and can run alongside stage 1.
      5. Run the gate on at least four models with large ensembles, e.g.
         MPI-ESM1-2-LR, CanESM5, MIROC6 and ACCESS-ESM1-5, including the
         warming-level check.
-   - Consumers besides IAM-FIRE: the crop model (GGCMI emulator, now in
-     `meteor.impacts.ggcm`) is driven by growing-season temperature and
-     precipitation together, so it benefits from the coupling directly.
-     [Issue 111](https://github.com/benmsanderson/METEOR/issues/111) (model
-     biases entering the emulator) should be settled before crops are used
-     to show what coupling changes.
+   - Consumers: crops, then the drought index. Settle
+     [issue 111](https://github.com/benmsanderson/METEOR/issues/111) (stage 0)
+     before using crops to show what coupling changes.
+   - Then the first layer of the fire model, whose first experiment needs only
+     ERA5 and can run at any time. Gate: it reproduces ERA5 fire weather's
+     year-to-year variability on held-out years, and each ESM's own change with
+     warming.
    - Next, before stage 2: precipitation's gamma parameters as functions of
      warming (see [Runs past 2100](#runs-past-2100)). It fixes the
      transform for runs past 2100 and is the groundwork for Rx1day.
@@ -859,15 +909,17 @@ Stage 0 is the forced-response track and can run alongside stage 1.
 3. **meteor-view support.** v2 bundles, chain-order generation in JS, and the
    first compound-event views.
    - Gate: browser output matches METEOR's golden fixtures for coupled models.
-4. **Fire weather for IAM-FIRE, then further variables, one at a time.**
-   First sea-level pressure, then the dry-day count, humidity and solar
-   radiation, in chain order, then IAM-FIRE run on coupled realizations. After that, soil moisture
-   (drought with memory) and heat stress, which reuses humidity.
+4. **Further variables, one at a time**, ordered by what crops, drought and
+   fire turn out to lack. Candidates: humidity (fire weather, heat stress),
+   soil moisture (drought with memory), sea-level pressure (conditioning a
+   daily mapper), dry-day count and solar radiation. The experimental
+   burned-area layer belongs here too.
    - Gate per variable: its own validation, without refitting the earlier ones.
-   - Gate for IAM-FIRE: the end-to-end burned-area comparison above.
 5. **Downscaling tiers (research track, outside the core).** A universal
    daily mapper on the core's output, then distillation of daily-derived
-   indices into browser bundles, and the light spatial tier. Generative
+   indices into browser bundles, and the light spatial tier, whose method is now
+   chosen (see [Light-tier findings](#light-tier-findings)) and which could be
+   built earlier, as an optional export. Generative
    spatial downscaling follows only if the light tier proves inadequate.
    None of this changes the core or its bundles beyond the distilled
    coefficients.
@@ -876,8 +928,9 @@ Stage 0 is the forced-response track and can run alongside stage 1.
      their change with warming) match held-out ESM daily output.
    - Gate for distillation: distilled indices match per-ESM fits from stage 2
      where those exist.
-   - Gate for the light spatial tier: it matches or beats IAM-FIRE's
-     ISIMIP3BASD output for CanESM5 and MPI-ESM1-2-LR on held-out years.
+   - Gate for the light spatial tier: applied to METEOR output, it reproduces
+     observed fine-scale monthly means and variability (e.g. W5E5) on held-out
+     years, and averages exactly to the core.
 
 **Relation to the current training run.** v2 is weeks of work, so meteor-view's
 remaining large-grid models are still being trained on v1, which completes its
@@ -908,7 +961,11 @@ Zenodo deposit.
       the over-coupling in SES, and would detrending, more members or
       piControl fix it?
 - [ ] How should the residual beyond the modes be modelled for gridded output,
-      where it needs spatial correlation?
+      where it needs spatial correlation? *Candidate: the light tier's random
+      field (see Light-tier findings).*
+- [ ] How should the light tier's random fields be coupled between variables?
+- [ ] Does the fine-scale pattern of change hold under strong warming? Test
+      against high-resolution model runs.
 - [ ] Which later links (precipitation to dry days, temperature to humidity,
       sea-level pressure to the rest) are local, and which large-scale?
 - [ ] Does the forcing engine already support patterns per forcing agent (CO₂,
@@ -923,7 +980,7 @@ Zenodo deposit.
       temperature over land, to keep the drying–heat feedback?
 - [ ] How many of the CMIP6 models publish each candidate variable: monthly
       `hurs` and `rsds`, and daily `tasmax` and `pr` for TXx, Rx1day and
-      dry days? The models with all of IAM-FIRE's set are its ensemble.
+      dry days?
 - [ ] Are about 250 samples per calendar month enough once couplings are
       added, or should more members be used?
 - [ ] Should the noise model train on more than one scenario (for example
@@ -933,14 +990,11 @@ Zenodo deposit.
       warming term?
 - [ ] How far past 2100 should METEOR claim validity, and how should output
       beyond its training warming be flagged to users and to meteor-view?
-- [ ] Can the IAM-FIRE authors share the GLM's observed predictors and fitted
-      coefficients under a licence METEOR can ship, and their STITCHES and BASD
-      predictors for CanESM5 and MPI-ESM1-2-LR for validation?
-- [ ] Land use for METEOR's scenarios: IAM-FIRE expects ESA CCI land-cover
-      fractions downscaled from GCAM by Demeter. The SSP and CMIP7 scenarios
-      would come from LUH2 or LUH3, whose classes need mapping onto ESA CCI's.
-      The human development index is chosen by SSP, so the CMIP7 markers each
-      need an SSP.
+- [ ] How much of fire weather do temperature and precipitation explain without
+      humidity and wind?
+- [ ] Licences and resolution of ERA5-based fire weather and of the burned-area
+      records, and is fire weather computed from CMIP6 available for METEOR's
+      models?
 - [x] How many of METEOR's models publish daily `tas`, `tasmax`, `pr` and
       `psl`, and monthly `psl`? This sets both the mapper's pooled training
       set and which models need distilled rather than per-ESM indices.
@@ -975,9 +1029,8 @@ Zenodo deposit.
 - [ ] What should the daily mapper train on: reanalysis, pooled CMIP6 daily
       output, or both? And which method: analog resampling first, or
       conditional diffusion?
-- [ ] Which consumer sets the target spatial resolution: IAM-FIRE at 0.5°,
-      or km-scale users? This decides whether the light spatial tier is
-      enough.
+- [ ] Which consumer sets the target spatial resolution? At about 0.5° change
+      factors are probably enough; finer output has no named user yet.
 - [ ] Should the mapper also condition on a few per-model descriptors, and
       which ones?
 
@@ -993,7 +1046,7 @@ Risks:
   that year's components, and checking their joint distribution.
 - **Forced seasonality scaled with global temperature alone** mis-scales
   humidity and radiation where CO₂ and aerosols drive them, and so
-  mis-scales fire. Mitigation: the multi-driver patterns of stage 0.
+  mis-scales impacts that use them. Mitigation: the multi-driver patterns of stage 0.
 - **Silent extrapolation past 2100.** Runs past 2100 are now easy, and
   nothing tells the user that the noise and the precipitation transform are
   extrapolated. Mitigation: warming-dependent parameters, the warming-level
@@ -1037,13 +1090,6 @@ Risks:
   generating daily meteorology from monthly statistics: Global-WGEN (GWGEN)
   v1.0. *Geoscientific Model Development*, 10, 3771–3791.
   <https://doi.org/10.5194/gmd-10-3771-2017>
-- Stocker, B. D. et al. (2020). P-model v1.0: an optimality-based light use
-  efficiency model for simulating ecosystem gross primary production.
-  *Geoscientific Model Development*, 13, 1545–1581.
-  <https://doi.org/10.5194/gmd-13-1545-2020>
-- Tebaldi, C. et al. (2022). STITCHES: creating new scenarios of climate
-  model output by stitching together pieces of existing simulations. *Earth
-  System Dynamics*, 13, 1557–1609. <https://doi.org/10.5194/esd-13-1557-2022>
 - Watt-Meyer, O. et al. (2025). ACE2: accurately learning subseasonal to
   decadal atmospheric variability and forced responses. *npj Climate and
   Atmospheric Science*, 8, 205. <https://doi.org/10.1038/s41612-025-01090-0>

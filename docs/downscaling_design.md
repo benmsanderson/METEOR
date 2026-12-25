@@ -1,6 +1,6 @@
 # On-demand downscaling: a separate tool — design
 
-*Design document, 2026-12-24. Nothing here is built. It takes over the
+*Design document, 2026-12-25. Only test prototypes exist. It takes over the
 downscaling material from [METEOR v2's scoping
 document](multivariate_noise_scoping.md), and lives here only until the tool has
 a repository of its own. All method choices are provisional.*
@@ -12,6 +12,11 @@ A small, independent tool that takes **monthly climate-model fields** and adds
 its first and best-supported input, but any model's monthly output should work.
 Coarse models have the most to gain, so NorESM2-LM (about 2°) is the first test
 model, with NorESM2-MM (about 1°) as a finer version to check against.
+
+**Where it stands.** Starting from NorESM2-LM's own monthly output, a prototype
+recovers most of NorESM2-MM's fine detail for today's climate. It mostly misses
+how that detail shifts with warming (see [Donor days on
+NorESM2](#donor-days-on-noresm2)).
 
 ## Principles
 
@@ -48,8 +53,8 @@ It also checks the metrics, which are a shortcut to the same numbers.
   it, which is an interface.
 - It can be tested without an emulator: give it a climate model's own monthly
   output, and compare with that model's own daily output.
-- METEOR stays purely monthly. Daily-derived metrics need no annual time step or
-  extreme-value distributions inside its noise model.
+- METEOR stays monthly. If it later models extremes directly, that would be as
+  metrics, which this tool can accept as an input.
 
 | What a separate tool could lose | How to limit it |
 | --- | --- |
@@ -123,6 +128,9 @@ days, which would make a separate random field unnecessary. That is untested.
    designed.
 
 ## First phase
+
+*Step 2 is done, and steps 3 and 4 in part: see [Donor days on
+NorESM2](#donor-days-on-noresm2).*
 
 **1. Interface.** Two inputs: NorESM2-LM's own monthly output, and METEOR trained
 on NorESM2-LM. Differences between the results then come from the emulator.
@@ -203,7 +211,8 @@ complete. The four variables are daily `tas`, `tasmax`, `pr` and `psl`.
 
 ## What has been tested so far
 
-Both tests used observations and a 1° coarse grid.
+The first two tests used observations and a 1° coarse grid. The third used
+NorESM2, from about 2° to about 1°.
 
 ### Daily detail
 
@@ -314,11 +323,91 @@ change is understated, above all in mountains, and output should say so.
 operator that cannot go negative (0.5% of cell-months do now, 1% with the
 random field), and 8-bit weights.
 
+### Donor days on NorESM2
+
+The library is daily output from NorESM2-MM r1 and r2, 1950–2014. Pass marks were
+written before each set of results. The method, in its second version:
+
+- One donor month per land mass (16 regions), picked at random from the five best
+  matches among 130 library years.
+- Around each month's end, every cell switches donor on the day, within five
+  either side, when the two donors agree best.
+- The monthly fine map is a best estimate (interpolated anomaly on the fine
+  climatology), times or plus the donor's own departure from its best estimate.
+- Coarse daily rain is reshaped by a power, so that its concentration into few
+  days follows monthly rain and global temperature. This *warming term* is fitted
+  on historical and ssp245 runs.
+
+**Test A, same run.** Input: MM r3 averaged to 2×2 blocks. Truth: the same run,
+1985–2014.
+
+| Check | Result | Numbers |
+| --- | --- | --- |
+| Wet days, typical bias | Pass | 1.1 days; change factors 4.0–4.6 |
+| Longest dry spell, typical bias | Miss | 1.5 days; change factors 1.8 (mark: half). Two MM runs differ by 2.1 |
+| Skill of monthly detail, mean of 10 realizations (R²) | Miss | Rain 0.46, best estimate alone 0.56; temperature 0.40 and 0.45 |
+| Fine variance kept | Pass | Rain 0.96, temperature 0.87 |
+| Seams, neighbour correlation in daily rain | Pass, except at 6 of about 12,000 pairs | 94% of MM's across coarse-cell edges; 89% at 8 cells, just under the 90% mark |
+| Month ends | Pass | Mean dry spell −2% |
+
+The first version chose donors for square regions and failed on seams (0.1 against
+MM's 0.92 across region edges). One donor for the whole globe scored about the
+same as one per land mass.
+
+*Share of MM's own change by 2071–2100 under ssp585 (mark: 80–120%):*
+
+| | Without warming term | With it |
+| --- | --- | --- |
+| Wet days | −57% (wrong sign) | 71% |
+| Wettest day | 27% | 62% |
+| Longest dry spell | 114% | 104% |
+| Hottest day | 93% | 93% |
+
+The term was fitted up to about 1.6 °C of further warming and tested at 3.1 °C.
+Why it falls short is not known.
+
+**Test B, real LM.** Input: LM's own monthly output, as it is or with its mean
+climate corrected to MM's. LM and MM differ at large scales, so only **detail
+inside a coarse cell** is scored. R² of the 30-year-mean pattern:
+
+| | LM interpolated | Change factors | LM as it is | LM corrected | Another MM run |
+| --- | --- | --- | --- | --- | --- |
+| Wet days | 0.31 | 0.71 | 0.93 | 0.98 | 0.98 |
+| Longest dry spell | 0.39 | 0.74 | 0.72 | 0.84 | 0.81 |
+| Wettest day | 0.23 | 0.16 | 0.58 | 0.71 | 0.62 |
+| Hottest day | 0.38 | 0.85 | 0.95 | 0.99 | 0.98 |
+
+- Corrected LM passes every mark. LM as it is misses the pattern mark for wet
+  days (just) and dry spells, and passes the rest.
+- Point against area-average weather is right for both: a point has 6.4–6.6
+  fewer wet days than its coarse cell, against 6.3 in MM.
+- Neighbour correlation is 94–99% of MM's, and month-to-month variance of the
+  detail 0.82–0.92.
+- **The fine pattern's change with warming is mostly missed.** Correlation with
+  MM's change, corrected LM, against a rough upper limit estimated from MM's two
+  ssp245 runs: wet days 0.52 of 0.90, hottest day 0.23 of 0.96, dry spell 0.29 of
+  0.59, wettest day 0.06 of 0.39. The likely cause, untested, is that the mean
+  fine map keeps its historical shape.
+
+*Limits:* the mean fine pattern comes from MM's library, so matching it is partly
+built in. The scores average 12 realizations, and the other MM run is a single,
+noisier one; in a one-realization trial, corrected LM would have missed on dry
+spells (0.74) and wettest day (0.52). There is one ssp585 run of each model, and
+it has now been seen, so changes to the warming treatment need another model.
+A step from 2° to 1° says little about 2° to 0.1°.
+
+*Reading it:* donor days, with one donor per land mass, are the method to build.
+Correcting the source's mean climate should be a standard, optional first step.
+
 ## Open questions
 
-- [ ] How should donors be chosen so that weather joins up across regions?
+- [x] How should donors be chosen so that weather joins up across regions? *One
+      per land mass, with a flexible switch at month ends.*
+- [ ] Does letting the mean fine pattern shift with warming recover MM's change,
+      and does that hold in another model?
 - [ ] Is the average of donor days a better fine monthly map than weights plus a
-      random field?
+      random field? *On NorESM2 it keeps the right variance; not yet compared
+      directly.*
 - [ ] One set of tiles per coarse resolution (about 1° and 2°), or one that
       adapts?
 - [ ] Do the links from monthly state to metrics hold under strong warming?
@@ -328,7 +417,7 @@ random field), and 8-bit weights.
       fine resolution, a long record, and terms that allow redistribution.
 - [ ] Does any use need sea-level pressure to choose better donors?
 - [ ] Is daily output from other NorESM runs already archived?
-- [ ] Name, repository and licence.
+- [ ] Licence.
 
 ## Appendix: alternatives considered
 

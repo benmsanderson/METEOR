@@ -782,3 +782,110 @@ def apply_empirical_quantile_mapping(generated_data, target_data):
     if is_xarray:
         return xr.DataArray(transformed, coords=coords, dims=dims)
     return transformed
+
+
+# =============================================================================
+# Forced change
+# =============================================================================
+#
+# The generated ensemble must not go through the quantile map with its forced
+# change still in it. The map stretches the generated spread to the spread of
+# the reference, so any trend is stretched by the same amount, and it pins the
+# window mean to that of the reference, whichever scenario is being generated.
+# Instead only the variability is mapped, and the forced change is applied
+# afterwards as a factor on the mean, which keeps the result positive.
+
+# A month's mean rain can fall to this share of its window mean and no further.
+MIN_FORCED_FACTOR = 0.1
+
+
+def _by_month_of_year(data):
+    """Reshape ``(n_time, ...)`` to ``(n_years, 12, ...)``."""
+    return data.reshape(-1, 12, *data.shape[1:])
+
+
+def _forced_mean(window_mean, change):
+    """
+    Add a forced change to a monthly climate without drying it below the floor.
+
+    Pattern scaling predicts annual changes and gives every month the same one,
+    so in a dry season it can ask for more drying than there is rain to lose.
+    What a month cannot give is taken from the other months of that year, in
+    proportion to what they have to spare, which keeps the annual change.
+
+    Parameters
+    ----------
+    window_mean : np.ndarray
+        Mean per month-of-year, shape ``(12, ...)``.
+    change : np.ndarray
+        Forced change, shape ``(n_years, 12, ...)``.
+
+    Returns
+    -------
+    np.ndarray
+        Forced mean, same shape as ``change``.
+    """
+    floor = MIN_FORCED_FACTOR * window_mean
+    room = window_mean + change - floor
+    spare = np.maximum(room, 0)
+    missing = (spare - room).sum(axis=1, keepdims=True)
+    available = np.maximum(spare.sum(axis=1, keepdims=True), 1e-30)
+    return floor + spare * (1 - np.minimum(missing / available, 1))
+
+
+def fit_forced_transform(
+    reference, forced, forced_training, fit_func, target_dist="gamma"
+):
+    """
+    Fit a seasonal transform that leaves the forced change to a separate factor.
+
+    The mean for each month-of-year is anchored so that, under the training
+    scenario, it averages to the reference over the window. Another scenario
+    then differs from it by exactly the difference in forced response.
+
+    Parameters
+    ----------
+    reference : np.ndarray
+        Absolute reference data, shape ``(n_time, ...)`` or
+        ``(n_ensemble, n_time, ...)``. Starts in January; ``n_time`` is a
+        multiple of 12.
+    forced : np.ndarray
+        Forced response of the scenario being generated, ``(n_time, ...)``.
+        Its origin does not matter as long as ``forced_training`` shares it.
+    forced_training : np.ndarray
+        Forced response of the scenario ``reference`` comes from, same shape.
+    fit_func : callable
+        Seasonal fit, ``fit_distribution_parameters_1d_seasonal`` or the 3D one.
+    target_dist : str
+        Distribution to fit.
+
+    Returns
+    -------
+    target_params : dict
+        Per-month-of-year parameters of the reference with its forced change
+        divided out.
+    factor : np.ndarray
+        Multiplies the transformed variability, same shape as ``forced``.
+    mean : np.ndarray
+        Forced mean, same shape as ``forced``: what an infinitely large
+        ensemble averages to.
+    """
+    reference = np.asarray(reference, dtype=np.float64)
+    if reference.ndim == forced.ndim:
+        reference = reference[np.newaxis]
+
+    window_mean = np.maximum(_by_month_of_year(reference.mean(axis=0)).mean(0), 1e-15)
+    training = _by_month_of_year(forced_training)
+    training_mean = training.mean(axis=0)
+
+    expected = _forced_mean(window_mean, training - training_mean) / window_mean
+    detrended = reference / expected.reshape(forced.shape)
+    target_params = fit_func(detrended, target_dist)
+    if target_dist == "gamma":
+        # Dividing the change out, and the fit skipping dry months, both move
+        # the mean slightly; put it back exactly.
+        target_params["scale"] = window_mean / target_params["shape"]
+
+    mean = _forced_mean(window_mean, _by_month_of_year(forced) - training_mean)
+    factor = (mean / window_mean).reshape(forced.shape)
+    return target_params, factor, mean.reshape(forced.shape)

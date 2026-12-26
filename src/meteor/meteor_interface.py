@@ -33,6 +33,7 @@ from .noise_generator import (
     train_noise_model_from_cmip6,
     validate_noise_model_cache,
 )
+from .precipitation_transform import fit_forced_transform
 from .scm_forcer_engine import resolve_scm_prediction_options
 from .scm_input_lib import (
     load_emissions_concentrations,
@@ -40,7 +41,6 @@ from .scm_input_lib import (
     load_ssp_config,
     parse_scenario_input,
 )
-from .precipitation_transform import fit_forced_transform
 from .variable_transforms import get_variable_transform_config
 
 
@@ -1327,7 +1327,7 @@ class MeteorInterface:
             if (
                 scenario == training_scenario
                 and temp_scaling_ts is None
-                and not scm_options
+                and not any((scm_options or {}).values())
             ):
                 training_pattern = pattern
             else:
@@ -1569,18 +1569,7 @@ class MeteorInterface:
                 agg, monthly_prediction, custom_regions
             )
 
-            def realize(pattern, pcs, project=project, location=noise_location):
-                """Pattern scaling plus noise at this aggregation, 2D."""
-                values = noise_model.generate_regional_mean_realizations(
-                    pattern.monthly_warming,
-                    **location,
-                    n_realizations=len(pcs),
-                    stochastic_pcs=pcs,
-                    noise_only=True,
-                    add_base=project(pattern.monthly_prediction).values,
-                    return_numpy=False,
-                )
-                return np.atleast_2d(np.asarray(values))
+            realize = partial(self._realize, noise_model, project, noise_location)
 
             if include_noise:
                 ensemble = realize(gen_inputs.pattern, stochastic_pcs)
@@ -1615,6 +1604,20 @@ class MeteorInterface:
             results[agg] = ensemble
 
         return results
+
+    @staticmethod
+    def _realize(noise_model, project, location, pattern, stochastic_pcs):
+        """Pattern scaling plus noise reduced to one place, (realization, time)."""
+        values = noise_model.generate_regional_mean_realizations(
+            pattern.monthly_warming,
+            **location,
+            n_realizations=len(stochastic_pcs),
+            stochastic_pcs=stochastic_pcs,
+            noise_only=True,
+            add_base=project(pattern.monthly_prediction).values,
+            return_numpy=False,
+        )
+        return np.atleast_2d(np.asarray(values))
 
     @staticmethod
     def _parse_aggregation(agg, field, custom_regions=None):
@@ -2151,10 +2154,6 @@ class MeteorInterface:
             )
         chunk_size = max(1, min(chunk_size, n_realizations))
 
-        # Load reference and fit target params (small, done once).
-        ssp_data, _ = self._load_transform_reference(
-            variable, start_year, end_year, verbose=verbose
-        )
         if verbose:  # pragma: no cover
             print(
                 f"      → Fitting per-month-of-year per-gridpoint "
@@ -2165,21 +2164,51 @@ class MeteorInterface:
         # left is the forced part: the pattern plus the seasonal cycle and how it
         # changes with warming.
         no_pcs = np.zeros((1, n_time, noise_model.n_modes))
-        forced, forced_training = (
-            self._reconstruct_chunk(noise_model, prediction, warming, no_pcs, True)[0]
-            for prediction, warming in (
-                (monthly_prediction, monthly_warming),
-                (training_pattern.monthly_prediction, training_pattern.monthly_warming),
+        forced = self._reconstruct_chunk(
+            noise_model, monthly_prediction, monthly_warming, no_pcs, True
+        )[0]
+        forced_training = forced
+        if training_pattern.monthly_prediction is not monthly_prediction:
+            forced_training = self._reconstruct_chunk(
+                noise_model,
+                training_pattern.monthly_prediction,
+                training_pattern.monthly_warming,
+                no_pcs,
+                True,
+            )[0]
+
+        # Loaded only now, to keep it out of the memory peak above.
+        ssp_data, _ = self._load_transform_reference(
+            variable, start_year, end_year, verbose=verbose
+        )
+        reference = ssp_data.transpose(..., "month", "lat", "lon").values
+
+        # Gridpoints are independent, so fit in latitude bands: the working
+        # copies of the full field would otherwise dominate the memory use.
+        band_params = []
+        scaling = np.empty((n_time, n_lat, n_lon), dtype=np.float32)
+        for lat in range(0, n_lat, 16):
+            band = slice(lat, lat + 16)
+            params, factor, forced_mean = fit_forced_transform(
+                reference[..., band, :],
+                forced[:, band],
+                forced_training[:, band],
+                transform_config.fit_3d_seasonal_func,
+                transform_config.transform_type,
             )
-        )
-        target_params, factor, forced_mean = fit_forced_transform(
-            ssp_data.transpose(..., "month", "lat", "lon").values,
-            forced,
-            forced_training,
-            transform_config.fit_3d_seasonal_func,
-            transform_config.transform_type,
-        )
-        del forced_training
+            band_params.append(params)
+            scaling[:, band] = factor if include_noise else forced_mean
+        target_params = {
+            key: np.concatenate([params[key] for params in band_params], axis=1)
+            for key in band_params[0]
+        }
+        del forced, forced_training, reference, ssp_data
+
+        def noise_chunk(start, end):
+            """Variability alone, shape (end - start, n_time, n_lat, n_lon)."""
+            # pylint: disable-next=protected-access
+            chunk = stochastic_pcs[start:end] @ noise_model._physical_components()
+            return chunk.reshape(end - start, n_time, n_lat, n_lon)
 
         # Determine chunk offsets.
         chunk_starts = list(range(0, n_realizations, chunk_size))
@@ -2195,17 +2224,9 @@ class MeteorInterface:
         sumsq_moy = np.zeros((12, n_lat, n_lon), dtype=np.float64)
         count_moy = np.zeros(12, dtype=np.int64)
 
-        for start in chunk_starts:
+        for start in chunk_starts if include_noise else []:
             end = min(start + chunk_size, n_realizations)
-            pcs_chunk = stochastic_pcs[start:end] if include_noise else None
-            chunk = self._reconstruct_chunk(
-                noise_model,
-                monthly_prediction,
-                monthly_warming,
-                pcs_chunk,
-                include_noise,
-            )
-            chunk -= forced
+            chunk = noise_chunk(start, end)
             for m in range(12):
                 idx = np.where(month_of_year == m)[0]
                 sub = chunk[:, idx, :, :]
@@ -2214,6 +2235,7 @@ class MeteorInterface:
                 count_moy[m] += sub.shape[0] * sub.shape[1]
             del chunk
 
+        count_moy = np.maximum(count_moy, 1)
         mean_moy = sum_moy / count_moy[:, None, None]
         var_moy = sumsq_moy / count_moy[:, None, None] - np.square(mean_moy)
         # Numerical safety: variance can go slightly negative from cancellation
@@ -2251,14 +2273,7 @@ class MeteorInterface:
         for start in chunk_starts:
             end = min(start + chunk_size, n_realizations)
             if include_noise:
-                chunk = self._reconstruct_chunk(
-                    noise_model,
-                    monthly_prediction,
-                    monthly_warming,
-                    stochastic_pcs[start:end],
-                    include_noise,
-                )
-                chunk -= forced
+                chunk = noise_chunk(start, end)
                 transformed_chunk = transform_config.apply_seasonal_func(
                     chunk,
                     gaussian_params,
@@ -2266,9 +2281,9 @@ class MeteorInterface:
                     target_dist=transform_config.transform_type,
                 )
                 del chunk
-                transformed_chunk *= factor
+                transformed_chunk *= scaling
             else:
-                transformed_chunk = forced_mean[np.newaxis]
+                transformed_chunk = scaling[np.newaxis]
 
             for key, s_idx, e_idx, reduce_time in slice_specs:
                 sliced = transformed_chunk[:, s_idx:e_idx, :, :]

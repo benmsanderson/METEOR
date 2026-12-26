@@ -2030,6 +2030,11 @@ def test_prepare_generation_adds_the_training_scenario_for_a_transform(
     assert same.training_pattern is same.pattern
     assert scenarios == ["ssp245"]
 
+    # The public call always passes the options, unset or not.
+    unset = {"nystart": None, "emstart": None, "nyend": None, "conc_run": False}
+    same = prepare("pr", "ssp245", scm_options=unset)[0]
+    assert same.training_pattern is same.pattern
+
     other, scenarios = prepare("pr", "ssp585")
     assert other.training_pattern is not other.pattern
     assert scenarios == ["ssp585", "ssp245"]

@@ -16,9 +16,13 @@ from meteor.precipitation_transform import (
     _threaded_gamma_ppf_3d,
     _vectorized_gamma_mle,
     apply_distribution_transform,
+    apply_distribution_transform_seasonal,
     apply_empirical_quantile_mapping,
     fit_distribution_parameters_1d,
+    fit_distribution_parameters_1d_seasonal,
     fit_distribution_parameters_3d,
+    fit_distribution_parameters_3d_seasonal,
+    fit_forced_transform,
 )
 
 
@@ -447,3 +451,88 @@ def test_apply_empirical_quantile_mapping_xarray_target():
     transformed = apply_empirical_quantile_mapping(data, reference)
     assert transformed.shape == data.shape
     assert np.all(transformed >= 0)
+
+
+def _forced_transform_case(scenario_change, n_years=60, n_real=200):
+    """Weak generated noise and a strongly varying reference, both with a trend."""
+    rng = np.random.default_rng(0)
+    months = n_years * 12
+    ramp = np.repeat(np.linspace(0, 1, n_years), 12)[:, None, None]
+    climate = np.array([[1.0, 3.0], [0.5, 6.0]])
+    training = 0.3 * climate * ramp
+    reference = (climate + training) * rng.gamma(4.0, 0.25, size=(months, 2, 2))
+    forced = scenario_change * climate * ramp
+    # A third of the spread the reference has.
+    noise = rng.normal(size=(n_real, months, 2, 2)) * climate / 6
+    params, factor, mean = fit_forced_transform(
+        reference, forced, training, fit_distribution_parameters_3d_seasonal
+    )
+    out = factor * apply_distribution_transform_seasonal(
+        noise, fit_distribution_parameters_3d_seasonal(noise, "gaussian"), params
+    )
+    return reference, forced, training, mean, out
+
+
+@pytest.mark.parametrize("scenario_change", [0.3, 0.8, -0.5])
+def test_forced_transform_keeps_the_forced_change(scenario_change):
+    """The trend comes out as it went in, though the noise is stretched threefold."""
+    reference, forced, training, mean, out = _forced_transform_case(scenario_change)
+
+    def change(x):
+        return x[-120:].mean(0) - x[:120].mean(0)
+
+    np.testing.assert_allclose(change(mean), change(forced), rtol=1e-9)
+    np.testing.assert_allclose(change(out.mean(0)), change(forced), rtol=0.1)
+    # Anchored to the reference through the training scenario.
+    np.testing.assert_allclose(
+        mean.mean(0) - forced.mean(0),
+        reference.mean(0) - training.mean(0),
+        rtol=1e-9,
+    )
+    assert out.min() >= 0
+    # The spread is the reference's, not the generated one.
+    np.testing.assert_allclose((out / mean).std((0, 1)), 0.5, rtol=0.1)
+
+
+def test_forced_transform_does_not_dry_below_zero():
+    """More drying than there is rain leaves a little rain, not a negative amount."""
+    _, _, _, mean, out = _forced_transform_case(-3.0)
+    assert mean.min() > 0
+    assert out.min() >= 0
+
+
+def test_forced_transform_takes_missing_drying_from_wetter_months():
+    """The annual change is kept when a dry season has too little rain to lose."""
+    rng = np.random.default_rng(2)
+    climate = np.where(np.arange(12) < 6, 0.2, 4.0)
+    reference = np.tile(climate, 40) * rng.gamma(4.0, 0.25, size=480)
+    no_change = np.zeros(480)
+    forced = np.repeat(np.linspace(0, -1.0, 40), 12)
+    _, _, before = fit_forced_transform(
+        reference, no_change, no_change, fit_distribution_parameters_1d_seasonal
+    )
+    _, _, after = fit_forced_transform(
+        reference, forced, no_change, fit_distribution_parameters_1d_seasonal
+    )
+    assert (before + forced).min() < 0
+    assert after.min() > 0
+    annual = (after - before).reshape(40, 12).mean(1)
+    np.testing.assert_allclose(annual, forced[::12], atol=1e-12)
+
+
+def test_forced_transform_1d_with_dry_months():
+    """A time series with a completely dry month-of-year stays finite and dry."""
+    rng = np.random.default_rng(1)
+    reference = rng.gamma(4.0, 0.25, size=(3, 360))
+    reference[:, 6::12] = 0.0
+    no_change = np.zeros(360)
+    params, factor, mean = fit_forced_transform(
+        reference, no_change, no_change, fit_distribution_parameters_1d_seasonal
+    )
+    noise = rng.normal(size=(20, 360))
+    out = factor * apply_distribution_transform_seasonal(
+        noise, fit_distribution_parameters_1d_seasonal(noise, "gaussian"), params
+    )
+    assert np.isfinite(out).all() and np.isfinite(mean).all()
+    assert out[:, 6::12].max() < 1e-12
+    np.testing.assert_allclose(mean[0], reference[:, 0::12].mean())

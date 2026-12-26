@@ -282,10 +282,10 @@ def test_pr_not_converted_to_anomalies(mock_interface):
 
     # Mock pattern scaling components
     mock_pattern = xr.DataArray(
-        np.zeros((100, 5, 5)),
+        np.zeros((132, 5, 5)),
         dims=["month", "lat", "lon"],
         coords={
-            "month": range(100),
+            "month": range(132),
             "lat": np.linspace(-90, 90, 5),
             "lon": np.linspace(-180, 180, 5),
         },
@@ -302,16 +302,19 @@ def test_pr_not_converted_to_anomalies(mock_interface):
 
     # Mock noise model
     mock_interface.noise_models["pr"].generate_stochastic_pcs.return_value = (
-        np.random.randn(3, 10)
+        np.random.randn(3, 132, 4)
     )
+    mock_interface.noise_models["pr"].n_modes = 4
     mock_interface.noise_models[
         "pr"
-    ].generate_regional_mean_realizations.return_value = (np.random.rand(3, 100) * 1e-5)
+    ].generate_regional_mean_realizations.side_effect = lambda *args, **kwargs: (
+        np.random.rand(kwargs["n_realizations"], 132) * 1e-5
+    )
 
     # Call _generate_timeseries for pr
     with patch("meteor.global_mean") as mock_global_mean:
         mock_global_mean.return_value = xr.DataArray(
-            np.zeros(100), dims=["month"], coords={"month": range(100)}
+            np.zeros(132), dims=["month"], coords={"month": range(132)}
         )
 
         _ = mock_interface._generate_timeseries(
@@ -2000,3 +2003,38 @@ def test_default_config_pins_weight_eofs():
         config = _get_default_config(variable)
         assert config["weight_eofs"] is True
         assert config["use_exog"] == "none"
+
+
+def test_prepare_generation_adds_the_training_scenario_for_a_transform(
+    interface_factory,
+):
+    """pr also needs the forced response its reference data goes with."""
+    interface, _ = interface_factory(model="TestModel", variables=("tas", "pr"))
+    _set_trained(interface, ["tas", "pr"])
+    field = xr.DataArray(np.zeros(12), dims=["month"])
+    interface._get_or_compute_pattern_scaling = MagicMock(
+        side_effect=lambda *args, **kwargs: _mock_pattern_result(field)
+    )
+
+    def prepare(variable, scenario, **kwargs):
+        interface._get_or_compute_pattern_scaling.reset_mock()
+        out = interface._prepare_generation(
+            variable, scenario, 2000, 2000, 1, include_noise=False, **kwargs
+        )
+        calls = interface._get_or_compute_pattern_scaling.call_args_list
+        return out, [call.args[1] for call in calls]
+
+    assert prepare("tas", "ssp585")[0].training_pattern is None
+
+    same, scenarios = prepare("pr", "ssp245")
+    assert same.training_pattern is same.pattern
+    assert scenarios == ["ssp245"]
+
+    other, scenarios = prepare("pr", "ssp585")
+    assert other.training_pattern is not other.pattern
+    assert scenarios == ["ssp585", "ssp245"]
+
+    # A prescribed warming path is not what the reference data followed.
+    scaled, scenarios = prepare("pr", "ssp245", temp_scaling_ts=MagicMock())
+    assert scaled.training_pattern is not scaled.pattern
+    assert scenarios == ["ssp245", "ssp245"]

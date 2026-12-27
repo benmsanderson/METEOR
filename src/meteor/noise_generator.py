@@ -451,7 +451,12 @@ class MeteorNoiseGenerator:
 
         # Fit seasonal cycle model
         self.seasonal_model = LinearRegression(fit_intercept=True)
-        self.seasonal_model.fit(X, Y)
+        # Scale the columns to order one for the fit. Global-mean pr is ~1e-6 in
+        # kg m-2 s-1, and scikit-learn >= 1.9 drops columns that small.
+        scale = np.abs(X).max(axis=0)
+        scale[scale == 0] = 1.0
+        self.seasonal_model.fit(X / scale, Y)
+        self.seasonal_model.coef_ = self.seasonal_model.coef_ / scale
 
         # Save additional diagnostic outputs if requested
         if save_diagnostics:
@@ -1885,6 +1890,12 @@ def validate_noise_model_cache(  # pylint: disable=too-many-return-statements
         ]
         if missing_attrs:
             info["message"] = f"Missing required attributes: {missing_attrs}"
+            return False, None, info
+
+        # A fit that dropped columns has lost warming or seasonal terms
+        fit = noise_model.seasonal_model
+        if getattr(fit, "rank_", None) is not None and fit.rank_ < fit.coef_.shape[1]:
+            info["message"] = "Seasonal fit dropped terms (scikit-learn >= 1.9)"
             return False, None, info
 
         # Cache is valid

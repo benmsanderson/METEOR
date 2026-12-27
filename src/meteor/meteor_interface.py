@@ -81,11 +81,12 @@ def _resolve_training_configs(variables, training_scenario, variable_configs):
     Build each variable's training config: defaults, then the method's
     training scenario, then ``variable_configs``.
 
-    A coupled variable and its parent both get seasonal scaling unless
-    ``variable_configs`` sets it for that variable. Without it the parent's
-    summer variance, and the coupled term with it, is inflated, and the
-    child over-couples (2 of 11 AR6 regions inside the ESM's range instead
-    of 9 in MPI-ESM1-2-LR).
+    A coupled variable and its parent both get seasonal scaling and location
+    matching unless ``variable_configs`` sets them for that variable. Without
+    scaling the parent's summer variance, and the coupled term with it, is
+    inflated, and the child over-couples (2 of 11 AR6 regions inside the ESM's
+    range instead of 9 in MPI-ESM1-2-LR). Without matching the link is right in
+    some models only.
     """
     variable_configs = variable_configs or {}
     configs = {}
@@ -100,10 +101,9 @@ def _resolve_training_configs(variables, training_scenario, variable_configs):
         if parent is None:
             continue
         for name in (variable, parent):
-            if name in configs and "seasonal_scaling" not in variable_configs.get(
-                name, {}
-            ):
-                configs[name]["seasonal_scaling"] = True
+            for option in ("seasonal_scaling", "location_matching"):
+                if name in configs and option not in variable_configs.get(name, {}):
+                    configs[name][option] = True
     return configs
 
 
@@ -119,6 +119,8 @@ def _get_default_config(variable):
         # so cache validation can compare against the same value training used.
         "weight_eofs": True,
         "seasonal_scaling": False,
+        # Match every region's and point's noise to its own training variance
+        "location_matching": False,
         # Variable whose noise this one's is locally coupled to (e.g. "tas"
         # for pr); it must come earlier in the variable list. None = uncoupled.
         "coupling_parent": None,
@@ -208,11 +210,14 @@ class GenerationInputs:
         ``include_noise`` is False.
     full_stochastic_pcs : np.ndarray or None
         The same PCs before slicing, for a variable coupled to this one.
+    residual_seed : int or None
+        Seed of the location residuals, shared by all variables of a run.
     """
 
     pattern: PatternScalingResult
     stochastic_pcs: Any
     full_stochastic_pcs: Any = None
+    residual_seed: Any = None
 
 
 def _coupling_matches(model, parent):
@@ -647,6 +652,7 @@ class MeteorInterface:
             - 'use_exog': Exogenous variable usage ('all', 'temp_only', 'none')
             - 'weight_eofs': Area-weight the EOF basis (default True)
             - 'seasonal_scaling': Per-month noise variance (default False)
+            - 'location_matching': Match each location's noise to training (default False)
             - 'training_scenario': Scenario for temperature trajectory (default: 'ssp245')
         verbose : bool
             Print training progress messages
@@ -675,7 +681,11 @@ class MeteorInterface:
                 seasonal_scaling=config.get("seasonal_scaling", False),
             )
         )
-        if is_valid and not _coupling_matches(cached_model, parent_model):
+        if is_valid and not (
+            _coupling_matches(cached_model, parent_model)
+            and bool(getattr(cached_model, "location_matching", False))
+            == bool(config.get("location_matching", False))
+        ):
             is_valid = False
 
         if is_valid:
@@ -736,6 +746,7 @@ class MeteorInterface:
                 weight_eofs=config.get("weight_eofs", True),
                 seasonal_scaling=config.get("seasonal_scaling", False),
                 coupling_parent=parent_model,
+                location_matching=config.get("location_matching", False),
                 custom_global_temp=monthly_warming_trimmed,  # ✅ Pass pattern prediction
                 cache_dir=os.path.join(self.cache_handler.cache_dir, "noise_models"),
                 baseline_experiment=self._control_experiment,
@@ -946,6 +957,12 @@ class MeteorInterface:
         }
         parent_of = {v: p for v, p in parent_of.items() if p in self.variables}
         full_pcs = {}
+        residual_seed = None
+        if include_noise and any(
+            getattr(self.noise_models.get(v), "location_matching", False) is True
+            for v in self.variables
+        ):
+            residual_seed = np.random.randint(2**31)
         for variable in self.variables:
             if verbose:  # pragma: no cover
                 print(f"\n📊 Generating {variable.upper()}...")
@@ -973,6 +990,7 @@ class MeteorInterface:
                     scm_options=scm_options,
                 )
                 full_pcs[variable] = gen_inputs.full_stochastic_pcs
+                gen_inputs.residual_seed = residual_seed
 
             # Generate timeseries if requested
             if timeseries:
@@ -1625,6 +1643,7 @@ class MeteorInterface:
                         n_realizations=n_realizations,
                         stochastic_pcs=stochastic_pcs,
                         noise_only=True,
+                        residual_seed=gen_inputs.residual_seed,
                         add_base=pattern_agg,
                         return_numpy=False,
                     )
@@ -1673,6 +1692,7 @@ class MeteorInterface:
                             n_realizations=n_realizations,
                             stochastic_pcs=stochastic_pcs,
                             noise_only=True,
+                            residual_seed=gen_inputs.residual_seed,
                             add_base=pattern_agg,
                             return_numpy=False,
                         )
@@ -1697,6 +1717,7 @@ class MeteorInterface:
                             n_realizations=n_realizations,
                             stochastic_pcs=stochastic_pcs,
                             noise_only=True,
+                            residual_seed=gen_inputs.residual_seed,
                             add_base=pattern_agg,
                             return_numpy=False,
                         )
@@ -1726,6 +1747,7 @@ class MeteorInterface:
                         n_realizations=n_realizations,
                         stochastic_pcs=stochastic_pcs,
                         noise_only=True,
+                        residual_seed=gen_inputs.residual_seed,
                         add_base=pattern_agg,
                         return_numpy=False,
                     )

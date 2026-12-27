@@ -168,12 +168,13 @@ def test_round_trips_and_cache_check(tmp_path):
     assert not _coupling_matches(pr, retrained)
 
 
-def test_a_coupling_scales_both_variables():
+def test_a_coupling_scales_and_matches_both_variables():
     configs = _resolve_training_configs(
         ["tas", "pr"], "ssp245", {"pr": {"coupling_parent": "tas"}}
     )
-    assert configs["tas"]["seasonal_scaling"] is True
-    assert configs["pr"]["seasonal_scaling"] is True
+    for option in ("seasonal_scaling", "location_matching"):
+        assert configs["tas"][option] is True
+        assert configs["pr"][option] is True
 
 
 def test_explicit_parent_scaling_is_kept_and_uncoupled_runs_are_unscaled():

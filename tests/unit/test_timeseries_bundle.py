@@ -1182,6 +1182,8 @@ def test_coupled_bundle_ships_the_parent_projection(tmp_path):
     noise.coupling_parent = "tas"
     noise.coupling_components = rng.standard_normal((4, N_SPACE))
     noise.coupling_scale = rng.uniform(-2.0, 0.0, (12, N_SPACE))
+    noise.matched_regions = ["global", "NEU", "SEA"]
+    noise.location_match = rng.uniform(0.5, 1.5, (12, N_SPACE + 3, 4))
     path = str(tmp_path / "bundle.nc")
     export_timeseries_bundle(
         noise, _make_pattern_model(), path, LOCATIONS, variable="pr", dtype=np.float64
@@ -1191,7 +1193,13 @@ def test_coupled_bundle_ships_the_parent_projection(tmp_path):
     assert bundle.attrs["coupling_parent"] == "tas"
     for idx, spec in enumerate(LOCATIONS):
         weights = _noise_weight_vector(noise, parse_location(spec))
-        full = noise.location_projection(weights)
+        where = parse_location(spec)
+        full, residual, _ = noise.match_location(
+            noise.location_projection(weights),
+            where["region"],
+            *((where["lat"], where["lon"]) if where["kind"] == "point" else ()),
+        )
+        np.testing.assert_allclose(bundle["residual_loading"].values[idx], residual)
         np.testing.assert_allclose(
             bundle["eof_projection"].values[idx], full[:, : noise.n_modes]
         )

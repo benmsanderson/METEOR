@@ -31,7 +31,7 @@ from .pattern_logic_lib import step_response_values
 
 #: Highest schema version this release reads. Bump on any incompatible change
 #: to the on-disk layout. Version 2 adds seasonal scaling of the noise, and
-#: version 3 a local coupling to another variable's noise.
+#: version 3 a local coupling to another variable's noise and location matching.
 SCHEMA_VERSION = 3
 
 #: Written for files without seasonal scaling, so older readers can open them.
@@ -242,6 +242,15 @@ def export_noise_model(
             ("month_of_year", "space"),
             np.asarray(model.coupling_scale, dtype=dtype),
         )
+    match = getattr(model, "location_match", None)
+    version = BASE_SCHEMA_VERSION if seasonal_sd is None else 2
+    if parent or match is not None:
+        version = 3
+    if match is not None:
+        data_vars["location_match"] = (
+            ("month_of_year", "place", "match"),
+            np.asarray(match, dtype=dtype),
+        )
 
     ds = xr.Dataset(
         data_vars,
@@ -264,6 +273,7 @@ def export_noise_model(
         "weight_eofs": int(bool(model.weight_eofs)),
         "seasonal_scaling": int(seasonal_sd is not None),
         "coupling_parent": parent or "",
+        "matched_regions": ",".join(getattr(model, "matched_regions", [])),
         "n_lat": int(n_lat),
         "n_lon": int(n_lon),
         "space_ordering": (
@@ -275,9 +285,7 @@ def export_noise_model(
             training_config,
             doi,
             source_url,
-            schema_version=(
-                3 if parent else BASE_SCHEMA_VERSION if seasonal_sd is None else 2
-            ),
+            schema_version=version,
         ),
     }
 
@@ -351,6 +359,10 @@ def load_noise_model(filepath):
         model.coupling_parent = str(ds.attrs["coupling_parent"])
         model.coupling_components = ds["coupling_components"].values
         model.coupling_scale = ds["coupling_scale"].values
+    if "location_match" in ds:
+        model.location_matching = True
+        model.location_match = ds["location_match"].values
+        model.matched_regions = str(ds.attrs["matched_regions"]).split(",")
 
     model.coords = {
         "lat": ds["lat"].values,

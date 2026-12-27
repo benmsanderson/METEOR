@@ -477,7 +477,10 @@ def export_timeseries_bundle(
     n_modes = noise_model.n_modes
 
     parent = getattr(noise_model, "coupling_parent", None)
-    seasonal_scaling = parent is not None or noise_model.seasonal_sd is not None
+    matched = getattr(noise_model, "location_match", None) is not None
+    seasonal_scaling = (
+        matched or parent is not None or noise_model.seasonal_sd is not None
+    )
     projection_dims = ("location", "mode")
     if seasonal_scaling:  # one projection per calendar month
         projection_dims = ("location", "month_of_year", "mode")
@@ -488,10 +491,18 @@ def export_timeseries_bundle(
         parent_projection = np.zeros((n_loc, 12, len(noise_model.coupling_components)))
     seasonal_coef = np.zeros((n_loc, len(noise_model.seasonal_coef[0])))
     seasonal_intercept = np.zeros(n_loc)
+    residual_loading = np.zeros((n_loc, 12, 2))
 
     for i, location in enumerate(parsed):
         weights = _noise_weight_vector(noise_model, location)
         projection = noise_model.location_projection(weights)
+        if matched:
+            point = location["kind"] == "point"
+            projection, residual_loading[i], _ = noise_model.match_location(
+                projection,
+                location["region"],
+                *((location["lat"], location["lon"]) if point else ()),
+            )
         eof_projection[i] = projection[..., :n_modes]
         if parent is not None:
             parent_projection[i] = projection[..., n_modes:]
@@ -561,6 +572,11 @@ def export_timeseries_bundle(
         data_vars["parent_projection"] = (
             ("location", "month_of_year", "parent_mode"),
             parent_projection.astype(dtype),
+        )
+    if matched:
+        data_vars["residual_loading"] = (
+            ("location", "month_of_year", "residual_source"),
+            residual_loading.astype(dtype),
         )
     if noise_model.varx_B is not None:
         data_vars["varx_B"] = (
@@ -689,7 +705,9 @@ def export_timeseries_bundle(
             doi,
             source_url,
             schema_version=(
-                3 if parent else 2 if seasonal_scaling else BASE_SCHEMA_VERSION
+                3
+                if parent or matched
+                else 2 if seasonal_scaling else BASE_SCHEMA_VERSION
             ),
         ),
     }

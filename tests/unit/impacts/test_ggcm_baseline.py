@@ -15,8 +15,14 @@ These tests verify:
 
 import numpy as np
 import pytest
+import xarray as xr
 
-from meteor.impacts.ggcm.baseline import load_agmerra_baseline
+from meteor.impacts.ggcm.baseline import (
+    GGCM_LAT,
+    GGCM_LON,
+    load_agmerra_baseline,
+    regrid_to_ggcm,
+)
 
 
 @pytest.fixture(scope="module")
@@ -96,3 +102,28 @@ def test_temperature_has_spatial_variation(agmerra):
 def test_precipitation_has_spatial_variation(agmerra):
     _, precip_baseline = agmerra
     assert precip_baseline.std() > 1.0
+
+
+#  Testing the regridding to the crop grid
+@pytest.mark.parametrize("first_lon", [0.0, -180.0])
+@pytest.mark.parametrize("names", [("lat", "lon"), ("latitude", "longitude")])
+def test_regrid_covers_every_longitude(first_lon, names):
+    lat = np.arange(-88.0, 89.0, 4.0)
+    lon = first_lon + np.arange(0.0, 360.0, 5.0)
+    field = xr.DataArray(
+        lat[:, None] + 10 * np.cos(np.deg2rad(lon)),
+        dims=names,
+        coords=dict(zip(names, (lat, lon))),
+    )
+
+    result = regrid_to_ggcm(field)
+
+    inside = np.abs(GGCM_LAT) <= 88.0
+    expected = GGCM_LAT[:, None] + 10 * np.cos(np.deg2rad(GGCM_LON))
+    np.testing.assert_allclose(result[inside], expected[inside], atol=0.02)
+    assert np.isnan(result[~inside]).all()
+
+
+def test_regrid_needs_coordinates():
+    with pytest.raises(ValueError, match="lat/lon"):
+        regrid_to_ggcm(xr.DataArray(np.zeros((2, 2)), dims=["y", "x"]))

@@ -161,10 +161,12 @@ When crop yield impacts are requested via `generate_ensemble_outputs()`, the
 1. **Generates annual gridded T and P** from pattern scaling over the requested
    year range (using the already-trained METEOR pattern models for both `tas`
    and `pr`).
-2. **Reconstructs absolute fields** by adding the piControl climatological mean
-   to pattern-scaling anomalies, converting units to °C and mm yr⁻¹.
-3. **Regrids** both fields to the GGCM 0.5° grid via bilinear interpolation;
-   fills any coastal/polar NaN gaps with the AgMERRA climatological values.
+2. **Regrids** both fields to the GGCM 0.5° grid via bilinear interpolation.
+3. **Applies METEOR's change to the observed climate**: temperature is
+   AgMERRA plus the change since 1980–2010, and precipitation is AgMERRA times
+   the ratio to 1980–2010 (the ratio uses the ESM's piControl mean). The ESM's
+   own bias therefore stays out of the yields. The run has to start in 1980 or
+   earlier.
 4. **Reads CO₂** for each year from the scenario concentration data.
 5. **Evaluates `get_yields()`** per crop with the pre-loaded K tensor, producing
    a (360 × 720) yield field for each year.

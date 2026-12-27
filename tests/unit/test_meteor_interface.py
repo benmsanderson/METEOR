@@ -1417,6 +1417,92 @@ def test_crop_predictions_use_resolved_scm_settings(interface_factory):
         )
 
 
+def _crop_inputs(interface_factory, bias, start_year, end_year, **options):
+    """Climate that reaches the crop emulator, for an ESM with a given bias."""
+    interface, getter = interface_factory(model="TestModel", variables=("tas", "pr"))
+    _set_trained(interface, ["tas", "pr"])
+    data = pd.DataFrame({"CO2": 400.0}, index=np.arange(1950, 2121))
+    nyend = max(end_year, 2010)
+    years = np.arange(1950, nyend + 1)
+    grid = {"lat": np.linspace(-90, 90, 19), "lon": np.arange(0.0, 360.0, 10.0)}
+
+    def field(values):
+        values = np.asarray(values, dtype=float).reshape(-1, 1, 1)
+        return xr.DataArray(
+            np.broadcast_to(values, (len(values), 19, 36)),
+            dims=["time", "lat", "lon"],
+            coords={
+                "time": pd.date_range("1950-01-01", periods=len(values), freq="YS"),
+                **grid,
+            },
+        )
+
+    # tas warms by 0.02 K a year; pr grows by 0.1% of its control value a year
+    control_pr = 3e-5 * (1 + bias / 10)
+    changes = {"tas": 0.02 * (years - 1950), "pr": 1e-3 * control_pr * (years - 1950)}
+    for variable, change in changes.items():
+        interface.pattern_models[
+            variable
+        ].predict_from_combined_experiment.return_value = {variable: field(change)}
+    getter.make_meteor_training_data.return_value = xr.Dataset(
+        {"tas": field([288.0 + bias]), "pr": field([control_pr])}
+    )
+    observed = np.full((360, 720), 15.0), np.full((360, 720), 800.0)
+
+    with (
+        patch("meteor.impacts.ggcm.downloader.GgcmDownloader"),
+        patch("meteor.impacts.ggcm.coefficients.load_coefficients"),
+        patch(
+            "meteor.impacts.ggcm.baseline.load_agmerra_baseline", return_value=observed
+        ),
+        patch(
+            "meteor.impacts.ggcm.coefficients.get_yields",
+            return_value=(np.ones((360, 720)), None, None),
+        ) as get_yields,
+    ):
+        interface._apply_crop_yields(
+            {"emissions": data, "concentrations": data},
+            start_year,
+            end_year,
+            {},
+            verbose=False,
+            scm_options={
+                "nystart": 1950,
+                "nyend": end_year,
+                "conc_run": True,
+                **options,
+            },
+        )
+    return [np.stack([c.args[i] for c in get_yields.call_args_list]) for i in (2, 3)]
+
+
+def test_crop_inputs_start_from_the_observed_climate(interface_factory):
+    tas, pr = _crop_inputs(interface_factory, 0.0, 1980, 2020)
+
+    # Observed climate on average over 1980-2010, in every cell
+    np.testing.assert_allclose(tas[:31].mean(0), 15.0, atol=1e-6)
+    np.testing.assert_allclose(pr[:31].mean(0), 800.0, rtol=1e-6)
+    # Then METEOR's change: 25 years past the middle of the baseline
+    np.testing.assert_allclose(tas[-1], 15.0 + 0.02 * 25, atol=1e-6)
+    np.testing.assert_allclose(pr[-1], 800.0 * 1.070 / 1.045, rtol=1e-6)
+
+
+def test_crop_inputs_ignore_the_esm_bias(interface_factory):
+    unbiased = _crop_inputs(interface_factory, 0.0, 2015, 2020)
+    biased = _crop_inputs(interface_factory, 3.0, 2015, 2020)
+
+    np.testing.assert_allclose(biased, unbiased, rtol=1e-6)
+
+
+def test_crop_yields_run_through_the_baseline_years(interface_factory):
+    # Ends before 2010, so the run is extended to cover the baseline
+    tas, _ = _crop_inputs(interface_factory, 0.0, 1960, 1965)
+    np.testing.assert_allclose(tas[0], 15.0 - 0.02 * 35, atol=1e-6)
+
+    with pytest.raises(ValueError, match="1980 or earlier"):
+        _crop_inputs(interface_factory, 0.0, 2015, 2020, nystart=2000)
+
+
 def test_pattern_scaling_custom_scenario_uses_actual_years(interface_factory):
     interface, _ = interface_factory(model="TestModel", variables=("tas",))
     _set_trained(interface, ["tas"])

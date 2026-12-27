@@ -2483,6 +2483,10 @@ class MeteorInterface:
         Annual noise averages to approximately zero so the forced response is the
         appropriate input for annual-mean crop yield calculations.
 
+        METEOR's change since 1980-2010 is applied to the observed (AgMERRA)
+        climate of those years, added for T and as a ratio for P, so the ESM's
+        own bias does not reach the crop emulator.
+
         Parameters
         ----------
         scenario : str or dict
@@ -2518,7 +2522,13 @@ class MeteorInterface:
             Yield in t dry matter / ha / yr.
         """
         # pylint: disable=too-many-locals,too-many-branches,import-outside-toplevel
-        from .impacts.ggcm.baseline import load_agmerra_baseline
+        from .impacts.ggcm.baseline import (
+            BASELINE_YEARS,
+            GGCM_LAT,
+            GGCM_LON,
+            load_agmerra_baseline,
+            regrid_to_ggcm,
+        )
         from .impacts.ggcm.coefficients import get_yields, load_coefficients
         from .impacts.ggcm.downloader import GgcmDownloader
 
@@ -2551,6 +2561,13 @@ class MeteorInterface:
         resolved_scm = _resolve_scm_options(
             em_data, conc_data, start_year, end_year, scm_options
         )
+        # The changes are relative to these years, so the run has to cover them
+        if resolved_scm["nystart"] > BASELINE_YEARS[0]:
+            raise ValueError(
+                f"Crop yields need a run starting in {BASELINE_YEARS[0]} or earlier, "
+                f"got nystart={resolved_scm['nystart']}"
+            )
+        resolved_scm["nyend"] = max(resolved_scm["nyend"], BASELINE_YEARS[1])
 
         # --- Ensure coefficient files are present (downloads if missing) ---
         ggcm_dir = self.cache_handler.get_subdir("ggcm")
@@ -2559,10 +2576,6 @@ class MeteorInterface:
 
         # --- AgMERRA baseline bundled with the package ---
         temp_baseline, precip_baseline = load_agmerra_baseline()  # (360, 720)
-
-        # GGCM 0.5-degree target grid
-        lat_ggcm = np.arange(89.75, -90.0, -0.5)  # 360 values
-        lon_ggcm = np.arange(-179.75, 180.0, 0.5)  # 720 values
 
         # CO2 per year (ppm) from concentration data
         co2_series = conc_data["CO2"]
@@ -2579,6 +2592,11 @@ class MeteorInterface:
         _validate_prediction_years(annual_tas, resolved_scm)
         _validate_prediction_years(annual_pr, resolved_scm)
 
+        # Forced mean of the baseline years on the crop grid
+        baseline_slice = slice(*(str(year) for year in BASELINE_YEARS))
+        tas_reference = regrid_to_ggcm(annual_tas.sel(time=baseline_slice).mean("time"))
+        pr_reference = regrid_to_ggcm(annual_pr.sel(time=baseline_slice).mean("time"))
+
         # 'time' dimension contains datetime64 values; filter to requested year range
         time_mask = (annual_tas.time.dt.year >= start_year) & (
             annual_tas.time.dt.year <= end_year
@@ -2587,49 +2605,18 @@ class MeteorInterface:
         annual_pr = annual_pr.sel(time=time_mask)
         years = [int(y) for y in annual_tas.time.dt.year.values]
 
-        # --- piControl climatological gridded mean ---
-        # Used to reconstruct absolute T and P from pattern scaling anomalies.
-        if verbose:  # pragma: no cover
-            print(
-                "      → Loading piControl baseline for absolute T/P reconstruction..."
-            )
-        picontrol = self.data_getter.make_meteor_training_data(
+        # --- piControl mean precipitation, to turn its anomalies into a ratio ---
+        picontrol_pr = self.data_getter.make_meteor_training_data(
             self._control_experiment, self.model, monthly=True
-        )
-        # The data getter adds an 'ens' dim AND a 'month' dim; we need to
-        # average over ALL non-spatial dimensions to get a pure (lat, lon) field.
+        )["pr"]
         spatial_dims = {"lat", "lon", "latitude", "longitude"}
-        non_spatial_dims_tas = [
-            d for d in picontrol["tas"].dims if d not in spatial_dims
-        ]
-        non_spatial_dims_pr = [d for d in picontrol["pr"].dims if d not in spatial_dims]
-        picontrol_tas_mean = picontrol["tas"].mean(non_spatial_dims_tas)  # (lat, lon) K
-        picontrol_pr_mean = picontrol["pr"].mean(
-            non_spatial_dims_pr
-        )  # (lat, lon) kg m-2 s-1
+        picontrol_pr = regrid_to_ggcm(
+            picontrol_pr.mean([d for d in picontrol_pr.dims if d not in spatial_dims])
+        )
 
-        # --- Detect lat/lon coordinate names in pattern scaling output ---
-        def _find_coord(da, candidates):
-            return next((c for c in da.coords if c.lower() in candidates), None)
-
-        lat_n = _find_coord(annual_tas, ("lat", "latitude"))
-        lon_n = _find_coord(annual_tas, ("lon", "longitude"))
-        if lat_n is None or lon_n is None:
-            raise ValueError(
-                "Cannot find lat/lon coordinates in pattern scaling output. "
-                f"Available coords: {list(annual_tas.coords)}"
-            )
-
-        lat_n_pc = _find_coord(picontrol_tas_mean, ("lat", "latitude"))
-        lon_n_pc = _find_coord(picontrol_tas_mean, ("lon", "longitude"))
-
-        # --- Regrid piControl means to 0.5-degree grid (done once) ---
-        picontrol_tas_ggcm = picontrol_tas_mean.interp(
-            {lat_n_pc: lat_ggcm, lon_n_pc: lon_ggcm}, method="linear"
-        ).values  # (360, 720) K
-        picontrol_pr_ggcm = picontrol_pr_mean.interp(
-            {lat_n_pc: lat_ggcm, lon_n_pc: lon_ggcm}, method="linear"
-        ).values  # (360, 720) kg m-2 s-1
+        def _pr_mmyr(anomaly):
+            # Same 1 mm/yr floor as the AgMERRA baseline
+            return np.maximum((anomaly + picontrol_pr) * 86400.0 * 365.25, 1.0)
 
         # --- Load coefficient tensors ---
         coefficients_by_crop = {
@@ -2644,25 +2631,14 @@ class MeteorInterface:
 
         # --- Year loop ---
         for i, year in enumerate(years):
-            # Pattern scaling annual anomalies on native CMIP6 grid
-            tas_anom = annual_tas.isel(time=i)  # (lat, lon) K anomaly
-            pr_anom = annual_pr.isel(time=i)  # (lat, lon) kg m-2 s-1 anomaly
+            tas_change = regrid_to_ggcm(annual_tas.isel(time=i)) - tas_reference
+            pr_ratio = _pr_mmyr(regrid_to_ggcm(annual_pr.isel(time=i))) / _pr_mmyr(
+                pr_reference
+            )
 
-            # Regrid anomalies to 0.5-degree grid
-            tas_anom_ggcm = tas_anom.interp(
-                {lat_n: lat_ggcm, lon_n: lon_ggcm}, method="linear"
-            ).values
-            pr_anom_ggcm = pr_anom.interp(
-                {lat_n: lat_ggcm, lon_n: lon_ggcm}, method="linear"
-            ).values
-
-            # Absolute values
-            tas_celsius = (tas_anom_ggcm + picontrol_tas_ggcm) - 273.15  # °C
-            pr_mmyr = (pr_anom_ggcm + picontrol_pr_ggcm) * 86400.0 * 365.25  # mm/yr
-
-            # Fill NaN (coastal/polar interpolation gaps) with climatological reference
-            tas_celsius = np.where(np.isfinite(tas_celsius), tas_celsius, temp_baseline)
-            pr_mmyr = np.where(np.isfinite(pr_mmyr), pr_mmyr, precip_baseline)
+            # No change in cells poleward of the ESM grid
+            tas_celsius = temp_baseline + np.nan_to_num(tas_change, nan=0.0)
+            pr_mmyr = precip_baseline * np.nan_to_num(pr_ratio, nan=1.0)
 
             # CO2 for this year
             co2_ppm = float(
@@ -2684,7 +2660,7 @@ class MeteorInterface:
                 # Wrap as xr.DataArray for METEOR's spatial aggregation utilities
                 yield_da = xr.DataArray(
                     yield_arr,
-                    coords={"lat": lat_ggcm, "lon": lon_ggcm},
+                    coords={"lat": GGCM_LAT, "lon": GGCM_LON},
                     dims=["lat", "lon"],
                 )
 

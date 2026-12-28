@@ -669,11 +669,11 @@ def _write_coefficient_nc(tmp_path, k_data):
 
 
 def test_returns_array_with_correct_shape(tmp_path):
-    """Coefficient shape must be (35, 360, 720) as stored in the Zenodo files."""
-    k_data = np.zeros((35, 360, 720), dtype=np.float64)
+    """Coefficient shape must be (34, 360, 720) as stored in the Zenodo files."""
+    k_data = np.zeros((34, 360, 720), dtype=np.float64)
     path = _write_coefficient_nc(tmp_path, k_data)
     coefficients = load_coefficients(str(path))
-    assert coefficients.shape == (35, 360, 720)
+    assert coefficients.shape == (34, 360, 720)
 
 
 def test_returns_float64_dtype(tmp_path):
@@ -691,3 +691,33 @@ def test_values_are_preserved(tmp_path):
     path = _write_coefficient_nc(tmp_path, k_data)
     coefficients = load_coefficients(str(path))
     np.testing.assert_allclose(coefficients, k_data)
+
+
+def test_files_without_nitrogen_terms(tmp_path):
+    """CARAIB, JULES and PROMET files hold only the 20 terms without N."""
+    # In the paper's order: 1, C, T, W, C2, CT, CW, T2, TW, W2, C3, C2T, ...
+    terms = [
+        500.0**i * 2.0**j * 0.8**k
+        for i, j, k in [
+            *[(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+            *[(2, 0, 0), (1, 1, 0), (1, 0, 1), (0, 2, 0), (0, 1, 1), (0, 0, 2)],
+            *[(3, 0, 0), (2, 1, 0), (2, 0, 1), (1, 2, 0), (1, 1, 1), (1, 0, 2)],
+            *[(0, 3, 0), (0, 2, 1), (0, 1, 2), (0, 0, 3)],
+        ]
+    ]
+    # Grid cell i has only coefficient i, so its yield is term i
+    k_data = np.eye(20).reshape(20, 4, 5)
+    coefficients = load_coefficients(str(_write_coefficient_nc(tmp_path, k_data)))
+    temp_base, precip_base = np.full((4, 5), 15.0), np.full((4, 5), 600.0)
+
+    for n_fert in (10.0, 200.0):
+        yields, _, _ = get_yields(
+            coefficients,
+            500.0,
+            temp_base + 2.0,
+            precip_base * 0.8,
+            n_fert,
+            temp_base,
+            precip_base,
+        )
+        np.testing.assert_allclose(yields.ravel(), terms)

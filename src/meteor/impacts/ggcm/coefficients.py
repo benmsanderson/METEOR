@@ -9,6 +9,13 @@ on the original ggcm_emulator package.
 import numpy as np
 import xarray as xr
 
+# CARAIB, JULES and PROMET did not vary nitrogen. Their files hold only the 20
+# terms without N, in the same order; these are their places among the 34.
+TERMS_WITHOUT_NITROGEN = (
+    *(0, 1, 2, 3, 5, 6, 7, 9, 10, 12),
+    *(15, 16, 17, 19, 20, 22, 25, 26, 28, 31),
+)
+
 
 def load_coefficients(filepath):
     """Load the coefficient tensor from a GGCMI Phase 2 nc4 file.
@@ -21,14 +28,21 @@ def load_coefficients(filepath):
 
     Returns
     -------
-    coefficients : np.ndarray, shape (35, 360, 720)
+    coefficients : np.ndarray, shape (34, 360, 720)
         Polynomial coefficients (``K_rf`` in the source files); spatially
-        varying per 0.5-degree grid cell.
+        varying per 0.5-degree grid cell. Crop models without a nitrogen
+        response have zeros for the terms in N.
     """
     # decode_times=False matches the baseline loader: we only read the
     # data variable, and bundled GGCMI files have idiosyncratic time metadata.
     with xr.open_dataset(filepath, decode_times=False) as ds:
-        return ds["K_rf"].values.astype(np.float64)
+        coefficients = ds["K_rf"].values.astype(np.float64)
+
+    if len(coefficients) == len(TERMS_WITHOUT_NITROGEN):
+        all_terms = np.zeros((34, *coefficients.shape[1:]))
+        all_terms[list(TERMS_WITHOUT_NITROGEN)] = coefficients
+        return all_terms
+    return coefficients
 
 
 def get_yields(
@@ -40,7 +54,7 @@ def get_yields(
     temp_baseline,
     precip_baseline,
 ):
-    """Evaluate the 35-term GGCMI Phase 2 crop yield polynomial.
+    """Evaluate the 34-term GGCMI Phase 2 crop yield polynomial.
 
     Implements Equation (1) from Franke et al. (2020).  Input bounds are
     enforced by clamping; out-of-bounds offsets are returned so callers can
@@ -48,7 +62,7 @@ def get_yields(
 
     Parameters
     ----------
-    coefficients : np.ndarray, shape (35, 360, 720)
+    coefficients : np.ndarray, shape (34, 360, 720)
         Coefficient tensor loaded by :func:`load_coefficients`.
     co2_ppm : float
         Global annual mean CO2 concentration (ppm). Valid range: 360-810.
@@ -95,7 +109,7 @@ def get_yields(
     precip_ratio = precip_clamped / precip_baseline
     nitrogen = n_clamped
 
-    # 35-term third-order polynomial (Eq. 1, Franke et al. 2020)
+    # 34-term third-order polynomial (Eq. 1, Franke et al. 2020)
     # Python indices are shifted by -1 from the paper's 1-based notation.
     yields = (
         coefficients[0]

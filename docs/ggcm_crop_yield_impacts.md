@@ -49,8 +49,11 @@ inputs:
 The 35th term of a full third-order polynomial in four variables would be N³,
 but this term is **deliberately omitted** (Sect. 3.1, Franke et al.) because
 the training data samples only three nitrogen levels — insufficient to constrain
-a cubic in N.  METEOR stores all 35 coefficient slots (K[0]…K[34]) in the
-netCDF4 files, with K[34] set to zero for every model/crop/variant.
+a cubic in N.  That leaves 34 terms, K[0]…K[33].
+
+CARAIB, JULES and PROMET did not vary nitrogen, so their files hold only the 20
+terms without N.  METEOR sets the other terms to zero, and the nitrogen setting
+has no effect on their yields.
 
 The complete polynomial as stored in `coefficients.py`:
 
@@ -143,7 +146,8 @@ The area is fixed in time, so shifts in where crops are grown are not included.
 The fitted K tensors for each crop model / crop / adaptation-variant combination
 are stored in netCDF4 files on Zenodo (record 3592453), one file per
 combination.  Each file contains a single variable `K_rf` of shape
-`(35, 360, 720)` — 35 coefficient planes on the same 0.5° global grid.
+`(34, 360, 720)` — 34 coefficient planes on the same 0.5° global grid (20 for
+CARAIB, JULES and PROMET, see above).
 
 ### Available combinations
 

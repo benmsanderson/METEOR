@@ -124,6 +124,20 @@ division-by-zero when computing the W ratio.
 
 ---
 
+## Harvested Area
+
+Yields are averaged with the **rainfed harvested area** of each crop around the
+year 2000 from MIRCA2000 v1.1 (Portmann, Siebert and Döll, 2010,
+<https://doi.org/10.1029/2008GB003435>; data from
+<https://doi.org/10.5281/zenodo.7422506>, CC BY 4.0), bundled as
+`mirca2000-rainfed-harvested-area-05deg.nc4`. MIRCA2000 has a single wheat class.
+It is split with GGCMI's rule (Müller et al., 2019,
+<https://doi.org/10.1038/s41597-019-0023-8>): winter wheat where the coldest month
+averages between −10 and 5 °C (W5E5 v2.0, 2001–2010), spring wheat elsewhere.
+The area is fixed in time, so shifts in where crops are grown are not included.
+
+---
+
 ## Coefficient Files
 
 The fitted K tensors for each crop model / crop / adaptation-variant combination
@@ -172,6 +186,9 @@ When crop yield impacts are requested via `generate_ensemble_outputs()`, the
    a (360 × 720) yield field for each year.
 6. **Aggregates spatially** using the same keys as the climate time series
    (`"global"`, `"regional:CODE"`, `"point:LAT,LON"`, etc.).
+   Global and regional values are means over the crop's harvested area, leaving
+   out cells the crop model did not simulate. A region where the crop is not
+   grown gives NaN. Points give the yield of that cell, cropped or not.
 
 ### Usage
 

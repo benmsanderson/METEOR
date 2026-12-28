@@ -1417,8 +1417,19 @@ def test_crop_predictions_use_resolved_scm_settings(interface_factory):
         )
 
 
-def _crop_inputs(interface_factory, bias, start_year, end_year, **options):
-    """Climate that reaches the crop emulator, for an ESM with a given bias."""
+def _run_crops(
+    interface_factory,
+    bias,
+    start_year,
+    end_year,
+    yields=None,
+    coefficients=None,
+    area=None,
+    keys=None,
+    custom_regions=None,
+    **options,
+):
+    """Crop yields for an ESM with a given bias, and the calls to the emulator."""
     interface, getter = interface_factory(model="TestModel", variables=("tas", "pr"))
     _set_trained(interface, ["tas", "pr"])
     data = pd.DataFrame({"CO2": 400.0}, index=np.arange(1950, 2121))
@@ -1447,24 +1458,34 @@ def _crop_inputs(interface_factory, bias, start_year, end_year, **options):
     getter.make_meteor_training_data.return_value = xr.Dataset(
         {"tas": field([288.0 + bias]), "pr": field([control_pr])}
     )
-    observed = np.full((360, 720), 15.0), np.full((360, 720), 800.0)
+    ones = np.ones((360, 720))
+    observed = 15.0 * ones, 800.0 * ones
 
     with (
         patch("meteor.impacts.ggcm.downloader.GgcmDownloader"),
-        patch("meteor.impacts.ggcm.coefficients.load_coefficients"),
+        patch(
+            "meteor.impacts.ggcm.coefficients.load_coefficients",
+            return_value=ones[None] if coefficients is None else coefficients,
+        ),
         patch(
             "meteor.impacts.ggcm.baseline.load_agmerra_baseline", return_value=observed
         ),
         patch(
+            "meteor.impacts.ggcm.baseline.load_crop_area",
+            return_value=ones if area is None else area,
+        ),
+        patch(
             "meteor.impacts.ggcm.coefficients.get_yields",
-            return_value=(np.ones((360, 720)), None, None),
+            return_value=(ones if yields is None else yields, None, None),
         ) as get_yields,
     ):
-        interface._apply_crop_yields(
+        result = interface._apply_crop_yields(
             {"emissions": data, "concentrations": data},
             start_year,
             end_year,
             {},
+            timeseries_keys=keys,
+            custom_regions=custom_regions,
             verbose=False,
             scm_options={
                 "nystart": 1950,
@@ -1473,7 +1494,13 @@ def _crop_inputs(interface_factory, bias, start_year, end_year, **options):
                 **options,
             },
         )
-    return [np.stack([c.args[i] for c in get_yields.call_args_list]) for i in (2, 3)]
+    return result, get_yields.call_args_list
+
+
+def _crop_inputs(*args, **kwargs):
+    """Climate that reaches the crop emulator."""
+    _, calls = _run_crops(*args, **kwargs)
+    return [np.stack([call.args[i] for call in calls]) for i in (2, 3)]
 
 
 def test_crop_inputs_start_from_the_observed_climate(interface_factory):
@@ -1501,6 +1528,49 @@ def test_crop_yields_run_through_the_baseline_years(interface_factory):
 
     with pytest.raises(ValueError, match="1980 or earlier"):
         _crop_inputs(interface_factory, 0.0, 2015, 2020, nystart=2000)
+
+
+def test_crop_yields_are_averaged_over_cropland(interface_factory):
+    lat, lon = np.arange(89.75, -90.0, -0.5), np.arange(-179.75, 180.0, 0.5)
+
+    def cell(lat_point, lon_point):
+        return np.argmin(abs(lat - lat_point)), np.argmin(abs(lon - lon_point))
+
+    # Two cropped cells in South Asia, one of them three times larger, and one
+    # in West Africa that the crop model did not simulate
+    south, north, africa = cell(15.25, 77.25), cell(25.25, 77.25), cell(10.25, 0.25)
+    area, coefficients = np.zeros((360, 720)), np.ones((1, 360, 720))
+    area[south], area[north], area[africa] = 3e4, 1e4, 5e4
+    coefficients[0][africa] = 0.0
+    yields = np.full((360, 720), 9.0)
+    yields[south], yields[north], yields[africa] = 2.0, 6.0, np.nan
+
+    result, _ = _run_crops(
+        interface_factory,
+        0.0,
+        2015,
+        2016,
+        yields=yields,
+        coefficients=coefficients,
+        area=area,
+        keys=[
+            "global",
+            "regional:SAS",
+            "regional:WAF",
+            "regional:custom:india",
+            "point:15.25,77.25",
+            "point:0.25,0.25",
+        ],
+        custom_regions={"india": {"lat": (5, 30), "lon": (70, 90)}},
+    )
+
+    result = {key: values[0] for key, values in result["maize"].items()}
+    for key in ("global", "regional:SAS", "regional:custom:india"):
+        assert result[key] == pytest.approx(3.0)
+    assert np.isnan(result["regional:WAF"])
+    # Points give the cell itself, cropped or not
+    assert result["point:15.25,77.25"] == pytest.approx(2.0)
+    assert result["point:0.25,0.25"] == pytest.approx(9.0)
 
 
 def test_pattern_scaling_custom_scenario_uses_actual_years(interface_factory):

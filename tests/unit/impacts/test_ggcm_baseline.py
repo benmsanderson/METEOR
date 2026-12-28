@@ -21,8 +21,10 @@ from meteor.impacts.ggcm.baseline import (
     GGCM_LAT,
     GGCM_LON,
     load_agmerra_baseline,
+    load_crop_area,
     regrid_to_ggcm,
 )
+from meteor.impacts.ggcm.data_catalog import CROPS
 
 
 @pytest.fixture(scope="module")
@@ -127,3 +129,25 @@ def test_regrid_covers_every_longitude(first_lon, names):
 def test_regrid_needs_coordinates():
     with pytest.raises(ValueError, match="lat/lon"):
         regrid_to_ggcm(xr.DataArray(np.zeros((2, 2)), dims=["y", "x"]))
+
+
+#  Testing the harvested area
+@pytest.mark.parametrize("crop", CROPS)
+def test_crop_area_is_on_the_crop_grid(crop):
+    area = load_crop_area(crop)
+    assert area.shape == (360, 720)
+    assert np.isfinite(area).all() and (area >= 0).all()
+    # Tens of millions of hectares worldwide
+    assert 5e7 < area.sum() < 2e8
+
+
+def test_crop_area_is_where_the_crop_is_grown():
+    def share(crop, lat, lon):
+        area = load_crop_area(crop)
+        rows = (GGCM_LAT >= lat[0]) & (GGCM_LAT <= lat[1])
+        columns = (GGCM_LON >= lon[0]) & (GGCM_LON <= lon[1])
+        return area[np.ix_(rows, columns)].sum() / area.sum()
+
+    assert share("maize", (37, 48), (-105, -80)) > 0.15  # US corn belt
+    assert share("rice", (5, 35), (65, 125)) > 0.7  # Monsoon Asia
+    assert share("maize", (18, 28), (0, 30)) < 0.001  # Sahara

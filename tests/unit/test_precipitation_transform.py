@@ -555,3 +555,25 @@ def test_forced_transform_1d_with_dry_months():
     assert np.isfinite(out).all() and np.isfinite(mean).all()
     assert out[:, 6::12].max() < 1e-12
     np.testing.assert_allclose(mean[0], reference[:, 0::12].mean())
+
+
+def test_forced_transform_with_a_reference_shorter_than_the_window():
+    """A window running past the reference is anchored on the shared years."""
+    rng = np.random.default_rng(3)
+    training = np.repeat(np.linspace(0, 1, 60), 12)
+    forced = np.repeat(np.linspace(0, 0.5, 60), 12)
+    reference = 2 + training[:360] + rng.normal(0, 0.1, 360)
+
+    params, factor, mean = fit_forced_transform(
+        reference, forced, training, fit_distribution_parameters_1d_seasonal
+    )
+    short_params, short_factor, short_mean = fit_forced_transform(
+        reference, forced[:360], training[:360], fit_distribution_parameters_1d_seasonal
+    )
+
+    assert mean.shape == factor.shape == forced.shape
+    for key, value in short_params.items():
+        np.testing.assert_allclose(params[key], value)
+    np.testing.assert_allclose(factor[:360], short_factor)
+    np.testing.assert_allclose(mean[:360], short_mean)
+    np.testing.assert_allclose(mean[::12] - mean[0], forced[::12] - forced[0])

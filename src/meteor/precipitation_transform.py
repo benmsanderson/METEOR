@@ -855,6 +855,8 @@ def fit_forced_transform(
         Its origin does not matter as long as ``forced_training`` shares it.
     forced_training : np.ndarray
         Forced response of the scenario ``reference`` comes from, same shape.
+        If the reference stops before the window does, only the years they
+        share are used.
     fit_func : callable
         Seasonal fit, ``fit_distribution_parameters_1d_seasonal`` or the 3D one.
     target_dist : str
@@ -876,11 +878,12 @@ def fit_forced_transform(
         reference = reference[np.newaxis]
 
     window_mean = np.maximum(_by_month_of_year(reference.mean(axis=0)).mean(0), 1e-15)
+    forced_training = forced_training[: reference.shape[1]]
     training = _by_month_of_year(forced_training)
     training_mean = training.mean(axis=0)
 
     expected = _forced_mean(window_mean, training - training_mean) / window_mean
-    detrended = reference / expected.reshape(forced.shape)
+    detrended = reference / expected.reshape(forced_training.shape)
     target_params = fit_func(detrended, target_dist)
     if target_dist == "gamma":
         # Dividing the change out, and the fit skipping dry months, both move

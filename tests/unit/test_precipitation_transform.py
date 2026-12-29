@@ -161,6 +161,25 @@ def test_vectorized_gamma_mle_handles_invalid_columns():
     assert shape[1] == 1.0
     assert shape[2] == 1.0
     assert shape[3] == 1.0
+    # Never any rain in the sample means no rain, not a made-up amount.
+    assert scale[1] == 0.0 and scale[2] == 0.0
+    assert scale[3] == 1.0
+
+
+def test_gridpoint_that_is_always_dry_in_a_month_stays_dry():
+    """A desert gridpoint with no rain in one month-of-year gets none there."""
+    rng = np.random.default_rng(2)
+    reference = rng.gamma(4.0, 0.25, size=(360, 1, 2))
+    reference[6::12, 0, 0] = 0.0
+    noise = rng.normal(size=(5, 360, 1, 2))
+    out = apply_distribution_transform_seasonal(
+        noise,
+        fit_distribution_parameters_3d_seasonal(noise, "gaussian"),
+        fit_distribution_parameters_3d_seasonal(reference, "gamma"),
+    )
+    assert np.isfinite(out).all()
+    assert out[:, 6::12, 0, 0].max() == 0.0
+    assert out[:, 6::12, 0, 1].mean() > 0.5
 
 
 def test_vectorized_gamma_mle_excludes_negatives_without_warning():

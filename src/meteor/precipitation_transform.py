@@ -124,7 +124,8 @@ def _vectorized_gamma_mle(data, max_iter=8, tol=1e-8):
     by Newton's method on k, seeded with the Choi-Wette initial guess.
 
     Non-positive samples are treated as invalid and masked out; series with
-    fewer than 2 positive samples fall back to shape=1.0, scale=mean.
+    fewer than 2 positive samples fall back to shape=1.0, scale=mean, and
+    series with none (always dry) to scale=0.
 
     Parameters
     ----------
@@ -175,7 +176,7 @@ def _vectorized_gamma_mle(data, max_iter=8, tol=1e-8):
         k = k_new
 
     shape = np.where(fittable, k, 1.0)
-    scale = np.where(fittable, mean_x / shape, np.where(n_valid > 0, mean_x, 0.01))
+    scale = np.where(fittable, mean_x / shape, np.where(n_valid > 0, mean_x, 0.0))
     return shape, scale
 
 

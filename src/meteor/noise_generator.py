@@ -1935,7 +1935,9 @@ def validate_noise_model_cache(  # pylint: disable=too-many-return-statements
         info["found"]["variable_name"] = getattr(noise_model, "variable_name", None)
         info["found"]["use_exog"] = getattr(noise_model, "use_exog", None)
         info["found"]["weight_eofs"] = getattr(noise_model, "weight_eofs", None)
-        info["found"]["seasonal_scaling"] = getattr(noise_model, "seasonal_scaling", 0)
+        info["found"]["seasonal_scaling"] = getattr(
+            noise_model, "seasonal_scaling", False
+        )
 
         # Validate n_modes
         if not hasattr(noise_model, "n_modes") or noise_model.n_modes != n_modes:

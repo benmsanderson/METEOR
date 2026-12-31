@@ -13,6 +13,8 @@ import importlib.resources
 import numpy as np
 import xarray as xr
 
+from ...geo_data_utils import get_lat_name, get_lon_name
+
 # Years averaged in the bundled AgMERRA climatology (inclusive)
 BASELINE_YEARS = (1980, 2010)
 
@@ -87,6 +89,15 @@ def load_crop_area(crop):
         return ds[crop].values.astype(np.float64)
 
 
+def annual_precip_mm(anomaly, control):
+    """Annual precipitation in mm/yr from an anomaly and the control mean.
+
+    Both are fluxes in kg m-2 s-1. Has the same 1 mm/yr floor as the AgMERRA
+    baseline, so that ratios stay finite.
+    """
+    return np.maximum((anomaly + control) * 86400.0 * 365.25, 1.0)
+
+
 def regrid_to_ggcm(field):
     """Interpolate a (lat, lon) field bilinearly to the GGCMI 0.5-degree grid.
 
@@ -102,17 +113,7 @@ def regrid_to_ggcm(field):
     -------
     np.ndarray, shape (360, 720)
     """
-
-    def _find_coord(names):
-        return next((c for c in field.coords if str(c).lower() in names), None)
-
-    lat = _find_coord(("lat", "latitude"))
-    lon = _find_coord(("lon", "longitude"))
-    if lat is None or lon is None:
-        raise ValueError(
-            "Cannot find lat/lon coordinates for the crop grid. "
-            f"Available coords: {list(field.coords)}"
-        )
+    lat, lon = get_lat_name(field), get_lon_name(field)
 
     field = field.assign_coords({lon: (field[lon] + 180.0) % 360.0 - 180.0}).sortby(lon)
     # Repeat the end columns so that cells next to the date line have neighbours

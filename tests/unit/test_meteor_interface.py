@@ -1420,6 +1420,20 @@ def test_crop_predictions_use_resolved_scm_settings(interface_factory):
         )
 
 
+def _yearly_field(values):
+    """Uniform yearly fields from 1950 on a global 10-degree grid."""
+    values = np.asarray(values, dtype=float).reshape(-1, 1, 1)
+    return xr.DataArray(
+        np.broadcast_to(values, (len(values), 19, 36)),
+        dims=["time", "lat", "lon"],
+        coords={
+            "time": pd.date_range("1950-01-01", periods=len(values), freq="YS"),
+            "lat": np.linspace(-90, 90, 19),
+            "lon": np.arange(0.0, 360.0, 10.0),
+        },
+    )
+
+
 def _run_crops(
     interface_factory,
     bias,
@@ -1438,18 +1452,6 @@ def _run_crops(
     data = pd.DataFrame({"CO2": 400.0}, index=np.arange(1950, 2121))
     nyend = max(end_year, 2010)
     years = np.arange(1950, nyend + 1)
-    grid = {"lat": np.linspace(-90, 90, 19), "lon": np.arange(0.0, 360.0, 10.0)}
-
-    def field(values):
-        values = np.asarray(values, dtype=float).reshape(-1, 1, 1)
-        return xr.DataArray(
-            np.broadcast_to(values, (len(values), 19, 36)),
-            dims=["time", "lat", "lon"],
-            coords={
-                "time": pd.date_range("1950-01-01", periods=len(values), freq="YS"),
-                **grid,
-            },
-        )
 
     # tas warms by 0.02 K a year; pr grows by 0.1% of its control value a year
     control_pr = 3e-5 * (1 + bias / 10)
@@ -1457,9 +1459,11 @@ def _run_crops(
     for variable, change in changes.items():
         interface.pattern_models[
             variable
-        ].predict_from_combined_experiment.return_value = {variable: field(change)}
+        ].predict_from_combined_experiment.return_value = {
+            variable: _yearly_field(change)
+        }
     getter.make_meteor_training_data.return_value = xr.Dataset(
-        {"tas": field([288.0 + bias]), "pr": field([control_pr])}
+        {"tas": _yearly_field([288.0 + bias]), "pr": _yearly_field([control_pr])}
     )
     ones = np.ones((360, 720))
     observed = 15.0 * ones, 800.0 * ones
@@ -1533,15 +1537,19 @@ def test_crop_yields_run_through_the_baseline_years(interface_factory):
         _crop_inputs(interface_factory, 0.0, 2015, 2020, nystart=2000)
 
 
+def _crop_cell(lat, lon):
+    """Index of the 0.5-degree crop grid cell centred on a point."""
+    return int((89.75 - lat) * 2), int((lon + 179.75) * 2)
+
+
 def test_crop_yields_are_averaged_over_cropland(interface_factory):
-    lat, lon = np.arange(89.75, -90.0, -0.5), np.arange(-179.75, 180.0, 0.5)
-
-    def cell(lat_point, lon_point):
-        return np.argmin(abs(lat - lat_point)), np.argmin(abs(lon - lon_point))
-
     # Two cropped cells in South Asia, one of them three times larger, and one
     # in West Africa that the crop model did not simulate
-    south, north, africa = cell(15.25, 77.25), cell(25.25, 77.25), cell(10.25, 0.25)
+    south, north, africa = (
+        _crop_cell(15.25, 77.25),
+        _crop_cell(25.25, 77.25),
+        _crop_cell(10.25, 0.25),
+    )
     area, coefficients = np.zeros((360, 720)), np.ones((1, 360, 720))
     area[south], area[north], area[africa] = 3e4, 1e4, 5e4
     coefficients[0][africa] = 0.0

@@ -127,8 +127,8 @@ def test_regrid_covers_every_longitude(first_lon, names):
 
 
 def test_regrid_needs_coordinates():
-    with pytest.raises(ValueError, match="lat/lon"):
-        regrid_to_ggcm(xr.DataArray(np.zeros((2, 2)), dims=["y", "x"]))
+    with pytest.raises(RuntimeError, match="latitude"):
+        regrid_to_ggcm(xr.DataArray(np.zeros((2, 2)), dims=["row", "column"]))
 
 
 #  Testing the harvested area

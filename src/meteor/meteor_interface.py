@@ -2477,6 +2477,7 @@ class MeteorInterface:
             BASELINE_YEARS,
             GGCM_LAT,
             GGCM_LON,
+            annual_precip_mm,
             load_agmerra_baseline,
             load_crop_area,
             regrid_to_ggcm,
@@ -2565,10 +2566,7 @@ class MeteorInterface:
         picontrol_pr = regrid_to_ggcm(
             picontrol_pr.mean([d for d in picontrol_pr.dims if d not in spatial_dims])
         )
-
-        def _pr_mmyr(anomaly):
-            # Same 1 mm/yr floor as the AgMERRA baseline
-            return np.maximum((anomaly + picontrol_pr) * 86400.0 * 365.25, 1.0)
+        pr_reference_mm = annual_precip_mm(pr_reference, picontrol_pr)
 
         # --- Load coefficient tensors ---
         coefficients_by_crop = {
@@ -2595,8 +2593,9 @@ class MeteorInterface:
         # --- Year loop ---
         for i, year in enumerate(years):
             tas_change = regrid_to_ggcm(annual_tas.isel(time=i)) - tas_reference
-            pr_ratio = _pr_mmyr(regrid_to_ggcm(annual_pr.isel(time=i))) / _pr_mmyr(
-                pr_reference
+            pr_ratio = (
+                annual_precip_mm(regrid_to_ggcm(annual_pr.isel(time=i)), picontrol_pr)
+                / pr_reference_mm
             )
 
             # No change in cells poleward of the ESM grid

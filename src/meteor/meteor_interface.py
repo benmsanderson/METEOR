@@ -2519,7 +2519,9 @@ class MeteorInterface:
         -------
         dict
             ``{crop_name: {agg_key: np.ndarray of shape (n_years,)}}``
-            Yield in t dry matter / ha / yr.
+            Yield in t dry matter / ha / yr. Global and regional values are
+            means over the land where the crop is grown (rainfed harvested area,
+            MIRCA2000) and simulated by the crop model; NaN if there is none.
         """
         # pylint: disable=too-many-locals,too-many-branches,import-outside-toplevel
         from .impacts.ggcm.baseline import (
@@ -2527,6 +2529,7 @@ class MeteorInterface:
             GGCM_LAT,
             GGCM_LON,
             load_agmerra_baseline,
+            load_crop_area,
             regrid_to_ggcm,
         )
         from .impacts.ggcm.coefficients import get_yields, load_coefficients
@@ -2626,6 +2629,17 @@ class MeteorInterface:
             for crop in crops
         }
 
+        # Average over the crop's harvested area. Cells the crop model did not
+        # simulate have no coefficients, and would count as a yield of zero.
+        crop_weights = {}
+        for crop, coefficients in coefficients_by_crop.items():
+            simulated = np.isfinite(coefficients).all(0) & coefficients.any(0)
+            crop_weights[crop] = xr.DataArray(
+                np.where(simulated, load_crop_area(crop), 0.0),
+                coords={"lat": GGCM_LAT, "lon": GGCM_LON},
+                dims=["lat", "lon"],
+            )
+
         # --- Initialise output containers ---
         crop_results = {crop: {key: [] for key in agg_keys} for crop in crops}
 
@@ -2664,16 +2678,21 @@ class MeteorInterface:
                     dims=["lat", "lon"],
                 )
 
+                weights = crop_weights[crop]
+                cropland = yield_da.where(weights > 0, 0.0)
+
                 for key in agg_keys:
                     if key == "global":
-                        val = float(global_mean(yield_da).values)
+                        val = float(global_mean(cropland, weights=weights).values)
                     elif key.startswith("regional:custom:"):
                         region_name = key.split(":")[2]
                         if custom_regions and region_name in custom_regions:
                             bbox = custom_regions[region_name]
-                            mask = create_region_mask(yield_da, bbox=bbox)
+                            mask = create_region_mask(cropland, bbox=bbox)
                             val = float(
-                                yield_da.where(mask).mean(["lat", "lon"]).values
+                                regional_mean(
+                                    cropland, region_mask=mask, weights=weights
+                                ).values
                             )
                         else:
                             raise ValueError(
@@ -2681,7 +2700,9 @@ class MeteorInterface:
                             )
                     elif key.startswith("regional:"):
                         region = key.split(":")[1]
-                        val = float(regional_mean(yield_da, region).values)
+                        val = float(
+                            regional_mean(cropland, region, weights=weights).values
+                        )
                     elif key.startswith("point:"):
                         lat_p, lon_p = map(float, key.split(":")[1].split(","))
                         val = float(extract_point(yield_da, lat_p, lon_p).values)

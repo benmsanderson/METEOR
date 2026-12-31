@@ -63,6 +63,30 @@ def load_agmerra_baseline():
     return temp_baseline, precip_baseline
 
 
+def load_crop_area(crop):
+    """Load the bundled rainfed harvested area of a crop (MIRCA2000, around 2000).
+
+    Rainfed, because the emulator's yields are. MIRCA2000 has one wheat class;
+    the file splits it into winter and spring wheat with GGCMI's own rule (see
+    the file's attributes).
+
+    Parameters
+    ----------
+    crop : str
+        Crop name as in the GGCMI catalog, e.g. ``'maize'``.
+
+    Returns
+    -------
+    np.ndarray, shape (360, 720)
+        Harvested area in hectares, on the same grid as the AgMERRA baseline.
+    """
+    path = importlib.resources.files("meteor.impacts.ggcm.data") / (
+        "mirca2000-rainfed-harvested-area-05deg.nc4"
+    )
+    with importlib.resources.as_file(path) as file, xr.open_dataset(file) as ds:
+        return ds[crop].values.astype(np.float64)
+
+
 def regrid_to_ggcm(field):
     """Interpolate a (lat, lon) field bilinearly to the GGCMI 0.5-degree grid.
 

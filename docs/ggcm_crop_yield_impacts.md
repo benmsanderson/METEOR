@@ -49,8 +49,11 @@ inputs:
 The 35th term of a full third-order polynomial in four variables would be N³,
 but this term is **deliberately omitted** (Sect. 3.1, Franke et al.) because
 the training data samples only three nitrogen levels — insufficient to constrain
-a cubic in N.  METEOR stores all 35 coefficient slots (K[0]…K[34]) in the
-netCDF4 files, with K[34] set to zero for every model/crop/variant.
+a cubic in N.  That leaves 34 terms, K[0]…K[33].
+
+CARAIB, JULES and PROMET did not vary nitrogen, so their files hold only the 20
+terms without N.  METEOR sets the other terms to zero, and the nitrogen setting
+has no effect on their yields.
 
 The complete polynomial as stored in `coefficients.py`:
 
@@ -124,12 +127,27 @@ division-by-zero when computing the W ratio.
 
 ---
 
+## Harvested Area
+
+Yields are averaged with the **rainfed harvested area** of each crop around the
+year 2000 from MIRCA2000 v1.1 (Portmann, Siebert and Döll, 2010,
+<https://doi.org/10.1029/2008GB003435>; data from
+<https://doi.org/10.5281/zenodo.7422506>, CC BY 4.0), bundled as
+`mirca2000-rainfed-harvested-area-05deg.nc4`. MIRCA2000 has a single wheat class.
+It is split with GGCMI's rule (Müller et al., 2019,
+<https://doi.org/10.1038/s41597-019-0023-8>): winter wheat where the coldest month
+averages between −10 and 5 °C (W5E5 v2.0, 2001–2010), spring wheat elsewhere.
+The area is fixed in time, so shifts in where crops are grown are not included.
+
+---
+
 ## Coefficient Files
 
 The fitted K tensors for each crop model / crop / adaptation-variant combination
 are stored in netCDF4 files on Zenodo (record 3592453), one file per
 combination.  Each file contains a single variable `K_rf` of shape
-`(35, 360, 720)` — 35 coefficient planes on the same 0.5° global grid.
+`(34, 360, 720)` — 34 coefficient planes on the same 0.5° global grid (20 for
+CARAIB, JULES and PROMET, see above).
 
 ### Available combinations
 
@@ -172,6 +190,9 @@ When crop yield impacts are requested via `generate_ensemble_outputs()`, the
    a (360 × 720) yield field for each year.
 6. **Aggregates spatially** using the same keys as the climate time series
    (`"global"`, `"regional:CODE"`, `"point:LAT,LON"`, etc.).
+   Global and regional values are means over the crop's harvested area, leaving
+   out cells the crop model did not simulate. A region where the crop is not
+   grown gives NaN. Points give the yield of that cell, cropped or not.
 
 ### Usage
 

@@ -24,6 +24,7 @@ from sklearn.linear_model import LinearRegression
 from statsmodels.tsa.api import VAR
 
 from .geo_data_utils import find_time_dim_and_cut, global_mean
+from .location_matching import match_month, residual_draws
 
 
 def _shock_source(rng=None):
@@ -98,6 +99,7 @@ class MeteorNoiseGenerator:
         use_exog="none",
         weight_eofs=True,
         seasonal_scaling=False,
+        location_matching=False,
     ):
         """
         Initialize the noise generator.
@@ -146,14 +148,28 @@ class MeteorNoiseGenerator:
             variance close to the training data, but lowers the lag-1
             autocorrelation of annual global-mean tas (about 0.45 to 0.2-0.3
             in MPI-ESM1-2-LR and CanESM5). Never use it with a pr transform.
+        location_matching : bool, default False
+            Match the time series of regions and points to their training
+            variance, see :mod:`meteor.location_matching`. Gridded fields and
+            custom region masks are not matched.
         """
         self.n_modes = n_modes
         self.lag_order = lag_order
         self.use_exog = use_exog
         self.weight_eofs = weight_eofs
         self.seasonal_scaling = seasonal_scaling
+        self.location_matching = location_matching
+        # (12, place, 4) from match_month: every gridcell, then matched_regions
+        self.location_match = None
+        self.matched_regions = []
         # (12, n_space) anomaly spread per calendar month; None = no rescaling
         self.seasonal_sd = None
+        # Local coupling to a parent variable (see _fit_local_coupling)
+        self.coupling_parent = None
+        self.coupling_components = None
+        self.coupling_scale = None
+        self.training_t_glob = None
+        self.training_pcs = None
         # sqrt(cos-lat) weights applied to the EOF basis (set during fit when
         # weight_eofs is True; None means the basis is in raw gridcell space).
         self.eof_weights = None
@@ -378,6 +394,7 @@ class MeteorNoiseGenerator:
         picontrol_baseline=None,
         save_diagnostics=False,
         verbose=False,
+        coupling_parent=None,
     ):
         """
         Fit the noise generator to monthly climate data.
@@ -403,6 +420,11 @@ class MeteorNoiseGenerator:
             X_features, t_glob, and time for debugging purposes.
         verbose : bool, default False
             If True, prints variance decomposition statistics after fitting.
+        coupling_parent : MeteorNoiseGenerator, optional
+            Fitted model of another variable in ``monthly_data`` (e.g. tas for
+            pr). This variable's anomalies are then a local, seasonally varying
+            multiple of the parent's plus an independent residual, which is
+            what the EOFs and VAR model. See :meth:`_fit_local_coupling`.
         """
         # Extract the variable data
         if variable_name not in monthly_data:
@@ -462,6 +484,7 @@ class MeteorNoiseGenerator:
 
         # Create harmonic features
         X = self._create_harmonic_features(time, t_glob)
+        self.training_t_glob = np.asarray(t_glob, dtype=np.float64)
         # print(t_glob)
         # print(t_globm)
 
@@ -523,6 +546,12 @@ class MeteorNoiseGenerator:
         anomalies_stacked = anomalies.stack(space=("lat", "lon"))
         anomalies_flat = anomalies_stacked.data
 
+        self.coupling_parent = self.coupling_components = self.coupling_scale = None
+        full_anomalies, parent_anomalies = anomalies_flat, None
+        if coupling_parent is not None:
+            anomalies_flat, parent_anomalies = self._fit_local_coupling(
+                monthly_data, anomalies_flat, time, coupling_parent
+            )
         if self.seasonal_scaling:
             anomalies_flat = self._standardize_by_month(anomalies_flat, time)
         else:
@@ -567,6 +596,13 @@ class MeteorNoiseGenerator:
 
         # Expose the fitted state as plain arrays; generation reads only these.
         self._sync_arrays_from_fitted_objects()
+
+        self.location_match = None
+        if self.location_matching:
+            self.training_pcs = pcs
+            self._fit_location_matching(
+                full_anomalies, parent_anomalies, time, coupling_parent
+            )
 
         # Compute seasonal model R² (variance explained by
         # temperature-dependent harmonics)
@@ -614,24 +650,166 @@ class MeteorNoiseGenerator:
         self.seasonal_sd = spread
         return anomalies_flat / np.where(spread > 0, spread, np.inf)[months]
 
+    def _fit_local_coupling(self, monthly_data, anomalies_flat, time, parent):
+        """
+        Fit pr'(x, t) = slope(x, month) * tas'(x, t) + residual, cell by cell.
+
+        The slope is two harmonics in calendar month, fitted by least squares
+        to the parent's anomalies (computed with the parent's own seasonal
+        model). Generation applies it to the parent's EOF reconstruction, so
+        the coupling is stored as the parent's components and a (12, n_space)
+        scale. Returns the residual, which the EOFs and VAR then model, and
+        the parent's anomalies.
+        """
+        if len(parent.training_t_glob) != len(time):
+            raise ValueError("coupling_parent was fitted on a different time axis")
+        field = monthly_data[parent.variable_name].mean(dim=["ens"])
+        x_parent = parent._create_harmonic_features(  # pylint: disable=protected-access
+            time, parent.training_t_glob
+        )
+        tas = field.stack(space=("lat", "lon")).data - parent.seasonal_model.predict(
+            x_parent
+        )
+        tas = tas - tas.mean(axis=0)
+        own = np.asarray(anomalies_flat, dtype=np.float64)
+        own = own - own.mean(axis=0)
+        months = np.asarray(time).astype(int) % 12
+        s_tt = np.stack([(tas[months == m] ** 2).sum(0) for m in range(12)])
+        s_to = np.stack(
+            [(tas[months == m] * own[months == m]).sum(0) for m in range(12)]
+        )
+        angle = 2 * np.pi * np.arange(12) / 12
+        basis = np.stack(
+            [
+                np.ones(12),
+                np.cos(angle),
+                np.sin(angle),
+                np.cos(2 * angle),
+                np.sin(2 * angle),
+            ],
+            axis=1,
+        )  # (12, 5)
+        normal = np.einsum("mi,mj,mx->xij", basis, basis, s_tt)
+        ridge = 1e-6 * np.trace(normal, axis1=1, axis2=2)[:, None, None] + 1e-30
+        coef = np.linalg.solve(
+            normal + ridge * np.eye(5), (basis.T @ s_to).T[..., None]
+        )
+        slope = basis @ coef[..., 0].T  # (12, n_space)
+
+        self.coupling_parent = parent.variable_name
+        self.coupling_components = parent.physical_eof_components()
+        parent_sd = 1.0 if parent.seasonal_sd is None else parent.seasonal_sd
+        self.coupling_scale = slope * parent_sd
+        return own - slope[months] * tas, tas
+
+    def _fit_location_matching(self, anomalies, parent_anomalies, time, parent):
+        """Match every gridcell, the globe and every AR6 region to training."""
+        if parent is not None and parent.location_match is None:
+            raise ValueError("location_matching must be on for the coupling_parent too")
+        regions = regionmask.defined_regions.ar6.all
+        mask = regions.mask(*np.meshgrid(self.coords["lon"], self.coords["lat"]))
+        cells = {r.abbrev: (mask == r.number).values for r in regions}
+        cells = {name: m for name, m in cells.items() if m.any()}
+        self.matched_regions = ["global", *cells]
+        weights = [self.region_weight_vector()]
+        weights += [self.region_weight_vector(region_mask=m) for m in cells.values()]
+        weights = np.array(weights).T
+        n_space = len(weights)
+
+        def by_month(model):
+            # pylint: disable-next=protected-access
+            components = model._components_by_month()
+            return np.broadcast_to(components, (12,) + components.shape[-2:])
+
+        months = np.asarray(time).astype(int) % 12
+        own = by_month(self)
+        parts = []
+        for is_region in (False, True):
+
+            def at(x, is_region=is_region):
+                return x @ weights if is_region else x
+
+            field = at(anomalies)
+            match = []
+            for m in range(12):
+                of_parent = None
+                if parent is not None:
+                    parent_match = parent.location_match[m]
+                    of_parent = (
+                        at(parent_anomalies),
+                        parent.training_pcs,
+                        at(by_month(parent)[m]),
+                        at(own[m][self.n_modes :]),
+                        parent_match[n_space:] if is_region else parent_match[:n_space],
+                    )
+                modes = self.training_pcs, at(own[m][: self.n_modes])
+                match.append(match_month(months == m, field, modes, of_parent))
+            parts.append(match)
+        self.location_match = np.concatenate(parts, axis=1)
+
+    def match_location(self, projection, region="global", lat=None, lon=None):
+        """
+        Apply the training match to one location's projection.
+
+        Returns the matched projection (12, n_modes), the residual's loadings
+        (12, 2) on the coupling parent's draw and on this variable's own, and
+        the index of the location, which its draws are keyed by.
+        """
+        if lat is None:
+            place = self.matched_regions.index(region) - len(self.matched_regions)
+            place += self.location_match.shape[1]
+        else:
+            place = int(np.argmax(self.region_weight_vector(lat=lat, lon=lon)))
+        match = self.location_match[:, place]
+        n_modes = [self.n_modes, projection.shape[-1] - self.n_modes]
+        return (
+            projection * np.repeat(match[:, :2], n_modes, axis=1),
+            match[:, 2:],
+            place,
+        )
+
+    @property
+    def n_pcs(self):
+        """Number of PCs per realization: a coupling adds the parent's modes."""
+        if self.coupling_parent is None:
+            return self.n_modes
+        return self.n_modes + len(self.coupling_components)
+
+    def _components_by_month(self):
+        """
+        Physical components (n_modes, n_space), or (12, n_modes, n_space).
+
+        They vary by calendar month with seasonal scaling or a coupling. With a
+        coupling, the parent's modes follow this model's own.
+        """
+        components = self._physical_components()
+        if self.seasonal_sd is not None:
+            components = components[None] * self.seasonal_sd[:, None]
+        if self.coupling_parent is not None:
+            parent = self.coupling_components[None] * self.coupling_scale[:, None]
+            own = np.broadcast_to(components, (12,) + components.shape[-2:])
+            components = np.concatenate([own, parent], axis=1)
+        return components
+
     def reconstruct_anomalies(self, pcs):
         """Turn PCs (..., n_time, n_modes) into anomalies (..., n_time, n_space)."""
-        anomalies = pcs @ self._physical_components()
-        if self.seasonal_sd is not None:
-            anomalies = anomalies * self.seasonal_sd[np.arange(pcs.shape[-2]) % 12]
+        components = self._components_by_month()
+        if components.ndim == 2:
+            return pcs @ components
+        months = np.arange(pcs.shape[-2]) % 12
+        anomalies = np.empty(pcs.shape[:-1] + components.shape[-1:])
+        for m in range(12):
+            anomalies[..., months == m, :] = pcs[..., months == m, :] @ components[m]
         return anomalies
 
     def location_projection(self, weights):
         """
         Projection of the EOFs onto spatial ``weights`` (n_space,).
 
-        Returns (n_modes,), or (12, n_modes) with seasonal scaling; apply it
-        with :func:`project_pcs`.
+        Returns (n_modes,), or (12, n_modes) with seasonal scaling or a
+        coupling; apply it with :func:`project_pcs`.
         """
-        physical = self._physical_components()
-        if self.seasonal_sd is None:
-            return physical @ weights
-        return ((physical * weights) @ self.seasonal_sd.T).T
+        return self._components_by_month() @ weights
 
     def generate_stochastic_pcs(
         self,
@@ -639,6 +817,7 @@ class MeteorNoiseGenerator:
         n_realizations=1,
         random_seed=None,
         rng=None,
+        parent_pcs=None,
     ):
         """
         Generate stochastic principal component time series.
@@ -664,6 +843,9 @@ class MeteorNoiseGenerator:
             global state. Note that the single- and multi-realization paths
             consume draws in different shapes, so ``n_realizations=1`` and
             ``n_realizations=n`` do not produce a common prefix.
+        parent_pcs : np.ndarray, optional
+            For a coupled model, the parent model's PCs for the same
+            realizations; they are appended after this model's own.
 
         Returns
         -------
@@ -698,10 +880,20 @@ class MeteorNoiseGenerator:
         # byte-identical for reproducibility with a given seed; multi-realization
         # path is vectorized across realizations to avoid the Python loop.
         if n_realizations == 1:
-            return self._generate_stochastic_pcs(X_exog, n_time, rng=rng)
-        return self._generate_stochastic_pcs_batched(
-            X_exog, n_time, n_realizations, rng=rng
-        )
+            pcs = self._generate_stochastic_pcs(X_exog, n_time, rng=rng)
+        else:
+            pcs = self._generate_stochastic_pcs_batched(
+                X_exog, n_time, n_realizations, rng=rng
+            )
+        if self.coupling_parent is None:
+            return pcs
+        if parent_pcs is None:
+            raise ValueError(
+                f"This model is coupled to {self.coupling_parent}: pass that "
+                "model's PCs for the same realizations as parent_pcs"
+            )
+        parent_pcs = np.reshape(parent_pcs, pcs.shape[:-1] + (-1,))
+        return np.concatenate([pcs, parent_pcs], axis=-1)
 
     # pylint: disable=too-many-locals
     def generate_realization(
@@ -1049,7 +1241,7 @@ class MeteorNoiseGenerator:
         if point_id in self._regional_eof_projections:
             return self._regional_eof_projections[point_id]
 
-        if self.seasonal_sd is not None:
+        if self.seasonal_sd is not None or self.coupling_parent is not None:
             eof_point_values = self.location_projection(
                 self.region_weight_vector(lat=lat, lon=lon)
             )
@@ -1168,18 +1360,15 @@ class MeteorNoiseGenerator:
         n_lon = len(self.coords["lon"])
 
         # Get EOFs reshaped to spatial grid (n_modes, n_lat, n_lon)
-        eof_components = self._physical_components()
-        if self.seasonal_sd is not None:  # one set of EOFs per calendar month
-            eof_components = eof_components[None] * self.seasonal_sd[:, None]
-        eof_components = eof_components.reshape(-1, n_lat, n_lon)
+        components = self._components_by_month()
+        eof_components = components.reshape(-1, n_lat, n_lon)
         if region_mask is None and region != "global":
             region_mask = self._get_ar6_region_mask(region)
 
         eof_projections = self._weighted_mean_over_region(
             eof_components, None, None, region_mask, region
         )
-        if self.seasonal_sd is not None:
-            eof_projections = eof_projections.reshape(12, self.n_modes)
+        eof_projections = eof_projections.reshape(components.shape[:-1])
 
         # Cache and return
         self._regional_eof_projections[region_id] = eof_projections
@@ -1198,6 +1387,8 @@ class MeteorNoiseGenerator:
         add_base=None,
         stochastic_pcs=None,
         return_numpy=False,
+        residual_seed=None,
+        residual=True,
     ):
         """
         Generate regional/global mean or point-scale realizations efficiently.
@@ -1238,6 +1429,13 @@ class MeteorNoiseGenerator:
             Shape: (n_time, n_modes) or (n_realizations, n_time, n_modes)
         return_numpy : bool, default False
             If True, return numpy arrays. If False, return xarray DataArrays.
+        residual_seed : int, optional
+            For a model with ``location_matching``: seed of the random residual.
+            Coupled variables must be given the same one. By default drawn from
+            NumPy's global state.
+        residual : bool, default True
+            Whether to add that residual. False with zero ``stochastic_pcs``
+            gives the forced part alone.
 
         Returns
         -------
@@ -1285,6 +1483,7 @@ class MeteorNoiseGenerator:
 
         n_time = len(global_temp_trajectory)
         time = np.arange(n_time)
+        custom_mask = lat is None and region_mask is not None
 
         # Get EOF projections/values (cached)
         if lat is not None and lon is not None:
@@ -1360,11 +1559,30 @@ class MeteorNoiseGenerator:
                 # Multiple realizations
                 pcs_to_use = list(stochastic_pcs)
 
+        residuals = np.zeros(len(pcs_to_use))
+        if self.location_match is not None and residual and not custom_mask:
+            if residual_seed is None:
+                if self.coupling_parent is not None:
+                    raise ValueError(
+                        f"pass the residual_seed used for {self.coupling_parent}"
+                    )
+                residual_seed = np.random.randint(2**31)
+            eof_projections, loadings, place = self.match_location(
+                eof_projections, region, lat, lon
+            )
+            shape = (len(pcs_to_use), n_time)
+            residuals = np.zeros(shape)
+            for k, name in enumerate((self.coupling_parent, self.variable_name)):
+                if name is not None:
+                    residuals += loadings[time % 12, k] * residual_draws(
+                        residual_seed, name, place, shape
+                    )
+
         # Reconstruct regional means from PCs
         realizations = []
-        for pcs in pcs_to_use:
+        for pcs, extra in zip(pcs_to_use, residuals):
             # Anomaly contribution: PCs @ EOF_projections
-            anomaly_mean = project_pcs(pcs, eof_projections)  # (n_time,)
+            anomaly_mean = project_pcs(pcs, eof_projections) + extra  # (n_time,)
 
             # Combine components
             realization = seasonal_mean + anomaly_mean
@@ -1508,6 +1726,14 @@ class MeteorNoiseGenerator:
             "eof_weights": self.eof_weights,
             "seasonal_scaling": self.seasonal_scaling,
             "seasonal_sd": self.seasonal_sd,
+            "coupling_parent": self.coupling_parent,
+            "coupling_components": self.coupling_components,
+            "coupling_scale": self.coupling_scale,
+            "training_t_glob": self.training_t_glob,
+            "location_matching": self.location_matching,
+            "location_match": self.location_match,
+            "matched_regions": self.matched_regions,
+            "training_pcs": self.training_pcs,
             "seasonal_model": self.seasonal_model,
             "pca": self.pca,
             "varx_results": self.varx_results,
@@ -1544,6 +1770,14 @@ class MeteorNoiseGenerator:
         self.eof_weights = model_data.get("eof_weights", None)
         self.seasonal_scaling = model_data.get("seasonal_scaling", False)
         self.seasonal_sd = model_data.get("seasonal_sd", None)
+        self.coupling_parent = model_data.get("coupling_parent")
+        self.coupling_components = model_data.get("coupling_components")
+        self.coupling_scale = model_data.get("coupling_scale")
+        self.training_t_glob = model_data.get("training_t_glob")
+        self.location_matching = model_data.get("location_matching", False)
+        self.location_match = model_data.get("location_match")
+        self.matched_regions = model_data.get("matched_regions", [])
+        self.training_pcs = model_data.get("training_pcs")
         self._regional_eof_projections = {}
         self.seasonal_model = model_data["seasonal_model"]
         self.pca = model_data["pca"]
@@ -1578,6 +1812,8 @@ def train_noise_model_from_cmip6(
     baseline_experiment="piControl",
     cache_filename_prefix="",
     seasonal_scaling=False,
+    coupling_parent=None,
+    location_matching=False,
 ):
     """
     Train a noise generator from CMIP6 data.
@@ -1632,6 +1868,11 @@ def train_noise_model_from_cmip6(
         If True, prints variance decomposition statistics after fitting.
     seasonal_scaling : bool, default False
         Per-gridcell, per-calendar-month rescaling. See MeteorNoiseGenerator.
+    coupling_parent : MeteorNoiseGenerator, optional
+        Fitted model of a variable to couple this one to. See
+        MeteorNoiseGenerator.fit.
+    location_matching : bool, default False
+        Match regions and points to training. See MeteorNoiseGenerator.
 
     Returns
     -------
@@ -1680,6 +1921,7 @@ def train_noise_model_from_cmip6(
         use_exog=use_exog,
         weight_eofs=weight_eofs,
         seasonal_scaling=seasonal_scaling,
+        location_matching=location_matching,
     )
     noise_gen.fit(
         monthly_data,
@@ -1688,6 +1930,7 @@ def train_noise_model_from_cmip6(
         picontrol_baseline=picontrol_baseline,
         save_diagnostics=save_diagnostics,
         verbose=verbose,
+        coupling_parent=coupling_parent,
     )
     # Cache if requested
     if cache_dir is not None:

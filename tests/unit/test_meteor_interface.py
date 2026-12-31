@@ -282,10 +282,10 @@ def test_pr_not_converted_to_anomalies(mock_interface):
 
     # Mock pattern scaling components
     mock_pattern = xr.DataArray(
-        np.zeros((100, 5, 5)),
+        np.zeros((132, 5, 5)),
         dims=["month", "lat", "lon"],
         coords={
-            "month": range(100),
+            "month": range(132),
             "lat": np.linspace(-90, 90, 5),
             "lon": np.linspace(-180, 180, 5),
         },
@@ -302,16 +302,19 @@ def test_pr_not_converted_to_anomalies(mock_interface):
 
     # Mock noise model
     mock_interface.noise_models["pr"].generate_stochastic_pcs.return_value = (
-        np.random.randn(3, 10)
+        np.random.randn(3, 132, 4)
     )
+    mock_interface.noise_models["pr"].n_modes = 4
     mock_interface.noise_models[
         "pr"
-    ].generate_regional_mean_realizations.return_value = (np.random.rand(3, 100) * 1e-5)
+    ].generate_regional_mean_realizations.side_effect = lambda *args, **kwargs: (
+        np.random.rand(kwargs["n_realizations"], 132) * 1e-5
+    )
 
     # Call _generate_timeseries for pr
     with patch("meteor.global_mean") as mock_global_mean:
         mock_global_mean.return_value = xr.DataArray(
-            np.zeros(100), dims=["month"], coords={"month": range(100)}
+            np.zeros(132), dims=["month"], coords={"month": range(132)}
         )
 
         _ = mock_interface._generate_timeseries(
@@ -1417,6 +1420,162 @@ def test_crop_predictions_use_resolved_scm_settings(interface_factory):
         )
 
 
+def _run_crops(
+    interface_factory,
+    bias,
+    start_year,
+    end_year,
+    yields=None,
+    coefficients=None,
+    area=None,
+    keys=None,
+    custom_regions=None,
+    **options,
+):
+    """Crop yields for an ESM with a given bias, and the calls to the emulator."""
+    interface, getter = interface_factory(model="TestModel", variables=("tas", "pr"))
+    _set_trained(interface, ["tas", "pr"])
+    data = pd.DataFrame({"CO2": 400.0}, index=np.arange(1950, 2121))
+    nyend = max(end_year, 2010)
+    years = np.arange(1950, nyend + 1)
+    grid = {"lat": np.linspace(-90, 90, 19), "lon": np.arange(0.0, 360.0, 10.0)}
+
+    def field(values):
+        values = np.asarray(values, dtype=float).reshape(-1, 1, 1)
+        return xr.DataArray(
+            np.broadcast_to(values, (len(values), 19, 36)),
+            dims=["time", "lat", "lon"],
+            coords={
+                "time": pd.date_range("1950-01-01", periods=len(values), freq="YS"),
+                **grid,
+            },
+        )
+
+    # tas warms by 0.02 K a year; pr grows by 0.1% of its control value a year
+    control_pr = 3e-5 * (1 + bias / 10)
+    changes = {"tas": 0.02 * (years - 1950), "pr": 1e-3 * control_pr * (years - 1950)}
+    for variable, change in changes.items():
+        interface.pattern_models[
+            variable
+        ].predict_from_combined_experiment.return_value = {variable: field(change)}
+    getter.make_meteor_training_data.return_value = xr.Dataset(
+        {"tas": field([288.0 + bias]), "pr": field([control_pr])}
+    )
+    ones = np.ones((360, 720))
+    observed = 15.0 * ones, 800.0 * ones
+
+    with (
+        patch("meteor.impacts.ggcm.downloader.GgcmDownloader"),
+        patch(
+            "meteor.impacts.ggcm.coefficients.load_coefficients",
+            return_value=ones[None] if coefficients is None else coefficients,
+        ),
+        patch(
+            "meteor.impacts.ggcm.baseline.load_agmerra_baseline", return_value=observed
+        ),
+        patch(
+            "meteor.impacts.ggcm.baseline.load_crop_area",
+            return_value=ones if area is None else area,
+        ),
+        patch(
+            "meteor.impacts.ggcm.coefficients.get_yields",
+            return_value=(ones if yields is None else yields, None, None),
+        ) as get_yields,
+    ):
+        result = interface._apply_crop_yields(
+            {"emissions": data, "concentrations": data},
+            start_year,
+            end_year,
+            {},
+            timeseries_keys=keys,
+            custom_regions=custom_regions,
+            verbose=False,
+            scm_options={
+                "nystart": 1950,
+                "nyend": end_year,
+                "conc_run": True,
+                **options,
+            },
+        )
+    return result, get_yields.call_args_list
+
+
+def _crop_inputs(*args, **kwargs):
+    """Climate that reaches the crop emulator."""
+    _, calls = _run_crops(*args, **kwargs)
+    return [np.stack([call.args[i] for call in calls]) for i in (2, 3)]
+
+
+def test_crop_inputs_start_from_the_observed_climate(interface_factory):
+    tas, pr = _crop_inputs(interface_factory, 0.0, 1980, 2020)
+
+    # Observed climate on average over 1980-2010, in every cell
+    np.testing.assert_allclose(tas[:31].mean(0), 15.0, atol=1e-6)
+    np.testing.assert_allclose(pr[:31].mean(0), 800.0, rtol=1e-6)
+    # Then METEOR's change: 25 years past the middle of the baseline
+    np.testing.assert_allclose(tas[-1], 15.0 + 0.02 * 25, atol=1e-6)
+    np.testing.assert_allclose(pr[-1], 800.0 * 1.070 / 1.045, rtol=1e-6)
+
+
+def test_crop_inputs_ignore_the_esm_bias(interface_factory):
+    unbiased = _crop_inputs(interface_factory, 0.0, 2015, 2020)
+    biased = _crop_inputs(interface_factory, 3.0, 2015, 2020)
+
+    np.testing.assert_allclose(biased, unbiased, rtol=1e-6)
+
+
+def test_crop_yields_run_through_the_baseline_years(interface_factory):
+    # Ends before 2010, so the run is extended to cover the baseline
+    tas, _ = _crop_inputs(interface_factory, 0.0, 1960, 1965)
+    np.testing.assert_allclose(tas[0], 15.0 - 0.02 * 35, atol=1e-6)
+
+    with pytest.raises(ValueError, match="1980 or earlier"):
+        _crop_inputs(interface_factory, 0.0, 2015, 2020, nystart=2000)
+
+
+def test_crop_yields_are_averaged_over_cropland(interface_factory):
+    lat, lon = np.arange(89.75, -90.0, -0.5), np.arange(-179.75, 180.0, 0.5)
+
+    def cell(lat_point, lon_point):
+        return np.argmin(abs(lat - lat_point)), np.argmin(abs(lon - lon_point))
+
+    # Two cropped cells in South Asia, one of them three times larger, and one
+    # in West Africa that the crop model did not simulate
+    south, north, africa = cell(15.25, 77.25), cell(25.25, 77.25), cell(10.25, 0.25)
+    area, coefficients = np.zeros((360, 720)), np.ones((1, 360, 720))
+    area[south], area[north], area[africa] = 3e4, 1e4, 5e4
+    coefficients[0][africa] = 0.0
+    yields = np.full((360, 720), 9.0)
+    yields[south], yields[north], yields[africa] = 2.0, 6.0, np.nan
+
+    result, _ = _run_crops(
+        interface_factory,
+        0.0,
+        2015,
+        2016,
+        yields=yields,
+        coefficients=coefficients,
+        area=area,
+        keys=[
+            "global",
+            "regional:SAS",
+            "regional:WAF",
+            "regional:custom:india",
+            "point:15.25,77.25",
+            "point:0.25,0.25",
+        ],
+        custom_regions={"india": {"lat": (5, 30), "lon": (70, 90)}},
+    )
+
+    result = {key: values[0] for key, values in result["maize"].items()}
+    for key in ("global", "regional:SAS", "regional:custom:india"):
+        assert result[key] == pytest.approx(3.0)
+    assert np.isnan(result["regional:WAF"])
+    # Points give the cell itself, cropped or not
+    assert result["point:15.25,77.25"] == pytest.approx(2.0)
+    assert result["point:0.25,0.25"] == pytest.approx(9.0)
+
+
 def test_pattern_scaling_custom_scenario_uses_actual_years(interface_factory):
     interface, _ = interface_factory(model="TestModel", variables=("tas",))
     _set_trained(interface, ["tas"])
@@ -2000,3 +2159,43 @@ def test_default_config_pins_weight_eofs():
         config = _get_default_config(variable)
         assert config["weight_eofs"] is True
         assert config["use_exog"] == "none"
+
+
+def test_prepare_generation_adds_the_training_scenario_for_a_transform(
+    interface_factory,
+):
+    """pr also needs the forced response its reference data goes with."""
+    interface, _ = interface_factory(model="TestModel", variables=("tas", "pr"))
+    _set_trained(interface, ["tas", "pr"])
+    field = xr.DataArray(np.zeros(12), dims=["month"])
+    interface._get_or_compute_pattern_scaling = MagicMock(
+        side_effect=lambda *args, **kwargs: _mock_pattern_result(field)
+    )
+
+    def prepare(variable, scenario, **kwargs):
+        interface._get_or_compute_pattern_scaling.reset_mock()
+        out = interface._prepare_generation(
+            variable, scenario, 2000, 2000, 1, include_noise=False, **kwargs
+        )
+        calls = interface._get_or_compute_pattern_scaling.call_args_list
+        return out, [call.args[1] for call in calls]
+
+    assert prepare("tas", "ssp585")[0].training_pattern is None
+
+    same, scenarios = prepare("pr", "ssp245")
+    assert same.training_pattern is same.pattern
+    assert scenarios == ["ssp245"]
+
+    # The public call always passes the options, unset or not.
+    unset = {"nystart": None, "emstart": None, "nyend": None, "conc_run": False}
+    same = prepare("pr", "ssp245", scm_options=unset)[0]
+    assert same.training_pattern is same.pattern
+
+    other, scenarios = prepare("pr", "ssp585")
+    assert other.training_pattern is not other.pattern
+    assert scenarios == ["ssp585", "ssp245"]
+
+    # A prescribed warming path is not what the reference data followed.
+    scaled, scenarios = prepare("pr", "ssp245", temp_scaling_ts=MagicMock())
+    assert scaled.training_pattern is not scaled.pattern
+    assert scenarios == ["ssp245", "ssp245"]

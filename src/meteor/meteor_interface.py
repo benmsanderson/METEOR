@@ -33,6 +33,7 @@ from .noise_generator import (
     train_noise_model_from_cmip6,
     validate_noise_model_cache,
 )
+from .precipitation_transform import fit_forced_transform
 from .scm_forcer_engine import resolve_scm_prediction_options
 from .scm_input_lib import (
     load_emissions_concentrations,
@@ -212,10 +213,15 @@ class GenerationInputs:
         The same PCs before slicing, for a variable coupled to this one.
     residual_seed : int or None
         Seed of the location residuals, shared by all variables of a run.
+    training_pattern : PatternScalingResult or None
+        Pattern scaling of the training scenario over the same window, which
+        ties the forced response to the reference data a distribution transform
+        is fitted to. ``None`` for variables without a transform.
     """
 
     pattern: PatternScalingResult
     stochastic_pcs: Any
+    training_pattern: Any = None
     full_stochastic_pcs: Any = None
     residual_seed: Any = None
 
@@ -1399,7 +1405,33 @@ class MeteorInterface:
                 :, pattern.start_month_idx : pattern.end_month_idx, :
             ]
 
-        return GenerationInputs(pattern, stochastic_pcs, full_pcs)
+        training_pattern = None
+        transform_config = self._get_transform_config(variable)
+        if transform_config and transform_config.transform_type:
+            training_scenario = self._training_forcing_scenario(
+                self._training_config.get(variable, {})
+            )
+            if (
+                scenario == training_scenario
+                and temp_scaling_ts is None
+                and not any((scm_options or {}).values())
+            ):
+                training_pattern = pattern
+            else:
+                training_pattern = self._get_or_compute_pattern_scaling(
+                    variable,
+                    training_scenario,
+                    start_year,
+                    end_year,
+                    verbose=verbose,
+                )
+
+        return GenerationInputs(
+            pattern=pattern,
+            stochastic_pcs=stochastic_pcs,
+            training_pattern=training_pattern,
+            full_stochastic_pcs=full_pcs,
+        )
 
     def _get_transform_config(self, variable):
         """
@@ -1601,10 +1633,10 @@ class MeteorInterface:
         # Resolve transform and (only if needed) load CMIP6 reference data.
         # tas has no transform, so its reference data is never loaded.
         transform_config = self._get_transform_config(variable)
+        use_transform = bool(transform_config and transform_config.transform_type)
         ssp_data = None
-        pr_first_year_mean = None
-        if transform_config and transform_config.transform_type:
-            ssp_data, pr_first_year_mean = self._load_transform_reference(
+        if use_transform:
+            ssp_data, _ = self._load_transform_reference(
                 variable, start_year, end_year, verbose=verbose
             )
 
@@ -1621,229 +1653,121 @@ class MeteorInterface:
             if verbose:  # pragma: no cover
                 print(f"      • {agg}")
 
-            # Parse aggregation type
-            # For precipitation, compute first-year baseline for this aggregation
-            # Pattern scaling outputs anomalies, but Gamma transform needs absolute values
-            # We use first-year (2015) baseline instead of piControl to match CMIP6 starting point
-            pr_baseline_agg = None
-            # CMIP6 reference aggregation, only needed/available when a transform exists
-            cmip6_agg = None
+            project, noise_location = self._parse_aggregation(
+                agg, monthly_prediction, custom_regions
+            )
 
-            if agg == "global":
-                # Global mean
-                pattern_agg = global_mean(monthly_prediction).values
-                if variable == "pr":
-                    pr_baseline_agg = float(
-                        global_mean(pr_first_year_mean).values.item()
-                    )
-                if include_noise:
-                    raw_ensemble = noise_model.generate_regional_mean_realizations(
-                        monthly_warming,
-                        region="global",
-                        n_realizations=n_realizations,
-                        stochastic_pcs=stochastic_pcs,
-                        noise_only=True,
-                        residual_seed=gen_inputs.residual_seed,
-                        add_base=pattern_agg,
-                        return_numpy=False,
-                    )
-                else:
-                    # Climatology only: return pattern scaling with shape (1, time)
-                    raw_ensemble = pattern_agg[np.newaxis, :]
-                if ssp_data is not None:
-                    cmip6_agg = global_mean(ssp_data)
+            realize = partial(self._realize, noise_model, project, noise_location)
 
-            elif agg.startswith("regional:"):
-                # Check if it's a custom region
-                parts = agg.split(":")
-                if len(parts) == 3 and parts[1] == "custom":
-                    # Custom region: regional:custom:NAME
-                    region_name = parts[2]
-                    if custom_regions is None or region_name not in custom_regions:
-                        raise ValueError(
-                            f"Custom region '{region_name}' not found in custom_regions. "
-                            f"Available: {list(custom_regions.keys()) if custom_regions else 'None'}"
-                        )
-
-                    # Create mask from bounding box
-                    region_bbox = custom_regions[region_name]
-                    region_mask = create_region_mask(
-                        monthly_prediction, bbox=region_bbox
-                    )
-
-                    # Apply to pattern and CMIP6 data
-                    pattern_agg = regional_mean(
-                        monthly_prediction, region_mask=region_mask
-                    ).values
-                    if ssp_data is not None:
-                        cmip6_agg = regional_mean(ssp_data, region_mask=region_mask)
-                    if variable == "pr":
-                        pr_baseline_agg = float(
-                            regional_mean(
-                                pr_first_year_mean, region_mask=region_mask
-                            ).values.item()
-                        )
-
-                    # For noise, use global since we don't have EOFs for custom regions
-                    if include_noise:
-                        raw_ensemble = noise_model.generate_regional_mean_realizations(
-                            monthly_warming,
-                            region="global",  # Use global noise as approximation
-                            n_realizations=n_realizations,
-                            stochastic_pcs=stochastic_pcs,
-                            noise_only=True,
-                            residual_seed=gen_inputs.residual_seed,
-                            add_base=pattern_agg,
-                            return_numpy=False,
-                        )
-                    else:
-                        raw_ensemble = pattern_agg[np.newaxis, :]
-                else:
-                    # AR6 region
-                    region_code = parts[1]
-                    pattern_agg = regional_mean(
-                        monthly_prediction, region_code=region_code
-                    ).values
-                    if variable == "pr":
-                        pr_baseline_agg = float(
-                            regional_mean(
-                                pr_first_year_mean, region_code=region_code
-                            ).values.item()
-                        )
-                    if include_noise:
-                        raw_ensemble = noise_model.generate_regional_mean_realizations(
-                            monthly_warming,
-                            region=region_code,
-                            n_realizations=n_realizations,
-                            stochastic_pcs=stochastic_pcs,
-                            noise_only=True,
-                            residual_seed=gen_inputs.residual_seed,
-                            add_base=pattern_agg,
-                            return_numpy=False,
-                        )
-                    else:
-                        # Climatology only: return pattern scaling with shape (1, time)
-                        raw_ensemble = pattern_agg[np.newaxis, :]
-                    if ssp_data is not None:
-                        cmip6_agg = regional_mean(ssp_data, region_code=region_code)
-
-            elif agg.startswith("point:"):
-                # Point extraction
-                coords = agg.split(":")[1]
-                lat_str, lon_str = coords.split(",")
-                lat = float(lat_str)
-                lon = float(lon_str)
-
-                pattern_agg = extract_point(monthly_prediction, lat, lon).values
-                if variable == "pr":
-                    pr_baseline_agg = float(
-                        extract_point(pr_first_year_mean, lat, lon).values.item()
-                    )
-                if include_noise:
-                    raw_ensemble = noise_model.generate_regional_mean_realizations(
-                        monthly_warming,
-                        lat=lat,
-                        lon=lon,
-                        n_realizations=n_realizations,
-                        stochastic_pcs=stochastic_pcs,
-                        noise_only=True,
-                        residual_seed=gen_inputs.residual_seed,
-                        add_base=pattern_agg,
-                        return_numpy=False,
-                    )
-                else:
-                    # Climatology only: return pattern scaling with shape (1, time)
-                    raw_ensemble = pattern_agg[np.newaxis, :]
-                if ssp_data is not None:
-                    cmip6_agg = extract_point(ssp_data, lat, lon)
-            else:
-                raise ValueError(f"Unknown aggregation type: {agg}")
-
-            # Apply transform if needed
-            if transform_config and transform_config.transform_type:
-                # Ensure raw_ensemble is 2D for transforms
-                # (noise model returns 1D for n_realizations=1, but transform expects 2D)
-                if isinstance(raw_ensemble, np.ndarray):
-                    ensemble_for_transform = (
-                        raw_ensemble
-                        if raw_ensemble.ndim == 2
-                        else raw_ensemble[np.newaxis, :]
-                    )
-                else:
-                    # xarray DataArray
-                    ensemble_for_transform = (
-                        raw_ensemble.values
-                        if raw_ensemble.ndim == 2
-                        else raw_ensemble.values[np.newaxis, :]
-                    )
-
-                # For precipitation: add first-year baseline to convert anomalies to
-                # absolute values before fitting/applying the Gamma transform.
-                # The pattern scaling outputs anomalies, but Gamma requires positive values.
-                # We use first-year (2015) baseline to match CMIP6 starting point.
-                if variable == "pr" and pr_baseline_agg is not None:
-                    ensemble_for_transform = ensemble_for_transform + pr_baseline_agg
-
-                # Fit per-month-of-year (seasonal) when the transform exposes it
-                # — otherwise σ_gaussian is dominated by the seasonal cycle and
-                # the quantile map squashes the inter-realization noise band.
-                use_seasonal = (
-                    transform_config.fit_1d_seasonal_func is not None
-                    and transform_config.apply_seasonal_func is not None
+            if include_noise:
+                ensemble = realize(
+                    gen_inputs.pattern,
+                    stochastic_pcs,
+                    residual_seed=gen_inputs.residual_seed,
                 )
+            elif not use_transform:
+                # Climatology only: return pattern scaling with shape (1, time)
+                ensemble = project(monthly_prediction).values[np.newaxis, :]
 
-                if use_seasonal:
-                    gaussian_params = transform_config.fit_1d_seasonal_func(
-                        ensemble_for_transform, "gaussian"
-                    )
-                    target_params = transform_config.fit_1d_seasonal_func(
-                        cmip6_agg, transform_config.transform_type
-                    )
-                    transformed_ensemble = transform_config.apply_seasonal_func(
-                        ensemble_for_transform,
-                        gaussian_params,
+            if use_transform:
+                # Only the variability goes through the transform. With zero PCs
+                # what is left is the forced part: the pattern plus the seasonal
+                # cycle and how it changes with warming.
+                no_pcs = np.zeros((1, len(monthly_warming), noise_model.n_modes))
+                forced = realize(gen_inputs.pattern, no_pcs)[0]
+                target_params, factor, forced_mean = fit_forced_transform(
+                    np.squeeze(project(ssp_data).values),
+                    forced,
+                    realize(gen_inputs.training_pattern, no_pcs)[0],
+                    transform_config.fit_1d_seasonal_func,
+                    transform_config.transform_type,
+                )
+                if include_noise:
+                    noise = ensemble - forced
+                    ensemble = factor * transform_config.apply_seasonal_func(
+                        noise,
+                        transform_config.fit_1d_seasonal_func(noise, "gaussian"),
                         target_params,
                         target_dist=transform_config.transform_type,
                     )
                 else:
-                    gaussian_params = transform_config.fit_1d_func(
-                        ensemble_for_transform, "gaussian"
-                    )
-                    target_params = transform_config.fit_1d_func(
-                        cmip6_agg, transform_config.transform_type
-                    )
-                    transformed_ensemble = transform_config.apply_func(
-                        ensemble_for_transform,
-                        gaussian_params,
-                        target_params,
-                        target_dist=transform_config.transform_type,
-                    )
+                    ensemble = forced_mean[np.newaxis, :]
 
-                results[agg] = transformed_ensemble
-            else:
-                # No transform - convert to numpy if needed and ensure 2D
-                if isinstance(raw_ensemble, np.ndarray):
-                    result_array = (
-                        raw_ensemble
-                        if raw_ensemble.ndim == 2
-                        else raw_ensemble[np.newaxis, :]
-                    )
-                else:
-                    # xarray DataArray
-                    result_array = (
-                        raw_ensemble.values
-                        if raw_ensemble.ndim == 2
-                        else raw_ensemble.values[np.newaxis, :]
-                    )
-
-                # For precipitation without transform: still add first-year baseline
-                # to convert from anomalies to absolute values
-                if variable == "pr" and pr_baseline_agg is not None:
-                    result_array = result_array + pr_baseline_agg
-
-                results[agg] = result_array
+            results[agg] = ensemble
 
         return results
+
+    @staticmethod
+    def _realize(noise_model, project, location, pattern, stochastic_pcs, **residual):
+        """Pattern scaling plus noise reduced to one place, (realization, time)."""
+        values = noise_model.generate_regional_mean_realizations(
+            pattern.monthly_warming,
+            **location,
+            n_realizations=len(stochastic_pcs),
+            stochastic_pcs=stochastic_pcs,
+            noise_only=True,
+            add_base=project(pattern.monthly_prediction).values,
+            return_numpy=False,
+            **residual,
+        )
+        return np.atleast_2d(np.asarray(values))
+
+    @staticmethod
+    def _parse_aggregation(agg, field, custom_regions=None):
+        """
+        Turn an aggregation string into a spatial reduction and a noise location.
+
+        Parameters
+        ----------
+        agg : str
+            ``global``, ``regional:CODE``, ``regional:custom:NAME`` or
+            ``point:LAT,LON``.
+        field : xr.DataArray
+            Field on the model grid, used to build custom region masks.
+        custom_regions : dict, optional
+            Bounding boxes of the custom regions by name.
+
+        Returns
+        -------
+        tuple
+            ``(project, location)``: a function reducing a gridded field to a
+            time series, and the keyword arguments selecting the same place in
+            ``generate_regional_mean_realizations``.
+        """
+        if agg == "global":
+            return global_mean, {"region": "global"}
+
+        if agg.startswith("regional:"):
+            parts = agg.split(":")
+            if len(parts) == 3 and parts[1] == "custom":
+                region_name = parts[2]
+                if custom_regions is None or region_name not in custom_regions:
+                    raise ValueError(
+                        f"Custom region '{region_name}' not found in custom_regions. "
+                        f"Available: {list(custom_regions.keys()) if custom_regions else 'None'}"
+                    )
+                region_mask = create_region_mask(
+                    field, bbox=custom_regions[region_name]
+                )
+                # There are no EOFs for custom regions: global noise is used
+                # as an approximation.
+                return (
+                    partial(regional_mean, region_mask=region_mask),
+                    {"region": "global"},
+                )
+            return (
+                partial(regional_mean, region_code=parts[1]),
+                {"region": parts[1]},
+            )
+
+        if agg.startswith("point:"):
+            lat, lon = (float(x) for x in agg.split(":")[1].split(","))
+            return (
+                partial(extract_point, lat_point=lat, lon_point=lon),
+                {"lat": lat, "lon": lon},
+            )
+
+        raise ValueError(f"Unknown aggregation type: {agg}")
 
     def _generate_gridded(
         self,
@@ -1960,6 +1884,7 @@ class MeteorInterface:
                 transform_config,
                 include_noise,
                 slice_specs=unique_specs,
+                training_pattern=gen_inputs.training_pattern,
                 verbose=verbose,
             )
 
@@ -2270,6 +2195,7 @@ class MeteorInterface:
         transform_config,
         include_noise,
         slice_specs,
+        training_pattern,
         chunk_size=None,
         verbose=True,
     ):
@@ -2294,6 +2220,8 @@ class MeteorInterface:
             dict. ``s_idx``/``e_idx`` are month-indices into the full
             ``start_year..end_year`` window. ``reduce_time=True`` collapses
             the month dimension via mean (for annual/climatology outputs).
+        training_pattern : PatternScalingResult
+            Pattern scaling of the training scenario over the same window.
 
         Returns
         -------
@@ -2319,28 +2247,61 @@ class MeteorInterface:
             )
         chunk_size = max(1, min(chunk_size, n_realizations))
 
-        # Load reference and fit target params (small, done once).
-        ssp_data, pr_baseline_field = self._load_transform_reference(
-            variable, start_year, end_year, verbose=verbose
-        )
         if verbose:  # pragma: no cover
             print(
                 f"      → Fitting per-month-of-year per-gridpoint "
                 f"{transform_config.transform_type} target distribution..."
             )
-        target_params = transform_config.fit_3d_seasonal_func(
-            ssp_data, transform_config.transform_type
-        )
 
-        # pr_baseline_field is (lat, lon) after squeezing.
-        pr_baseline_np = None
-        if pr_baseline_field is not None:
-            extra_dims = [d for d in pr_baseline_field.dims if d not in ("lat", "lon")]
-            if extra_dims:
-                pr_baseline_field = pr_baseline_field.isel(
-                    {d: 0 for d in extra_dims}, drop=True
-                )
-            pr_baseline_np = pr_baseline_field.values
+        # Only the variability goes through the transform. With zero PCs what is
+        # left is the forced part: the pattern plus the seasonal cycle and how it
+        # changes with warming.
+        no_pcs = np.zeros((1, n_time, noise_model.n_modes))
+        forced = self._reconstruct_chunk(
+            noise_model, monthly_prediction, monthly_warming, no_pcs, True
+        )[0]
+        forced_training = forced
+        if training_pattern.monthly_prediction is not monthly_prediction:
+            forced_training = self._reconstruct_chunk(
+                noise_model,
+                training_pattern.monthly_prediction,
+                training_pattern.monthly_warming,
+                no_pcs,
+                True,
+            )[0]
+
+        # Loaded only now, to keep it out of the memory peak above.
+        ssp_data, _ = self._load_transform_reference(
+            variable, start_year, end_year, verbose=verbose
+        )
+        reference = ssp_data.transpose(..., "month", "lat", "lon").values
+
+        # Gridpoints are independent, so fit in latitude bands: the working
+        # copies of the full field would otherwise dominate the memory use.
+        band_params = []
+        scaling = np.empty((n_time, n_lat, n_lon), dtype=np.float32)
+        for lat in range(0, n_lat, 16):
+            band = slice(lat, lat + 16)
+            params, factor, forced_mean = fit_forced_transform(
+                reference[..., band, :],
+                forced[:, band],
+                forced_training[:, band],
+                transform_config.fit_3d_seasonal_func,
+                transform_config.transform_type,
+            )
+            band_params.append(params)
+            scaling[:, band] = factor if include_noise else forced_mean
+        target_params = {
+            key: np.concatenate([params[key] for params in band_params], axis=1)
+            for key in band_params[0]
+        }
+        del forced, forced_training, reference, ssp_data
+
+        def noise_chunk(start, end):
+            """Variability alone, shape (end - start, n_time, n_lat, n_lon)."""
+            # pylint: disable-next=protected-access
+            chunk = stochastic_pcs[start:end] @ noise_model._physical_components()
+            return chunk.reshape(end - start, n_time, n_lat, n_lon)
 
         # Determine chunk offsets.
         chunk_starts = list(range(0, n_realizations, chunk_size))
@@ -2356,18 +2317,9 @@ class MeteorInterface:
         sumsq_moy = np.zeros((12, n_lat, n_lon), dtype=np.float64)
         count_moy = np.zeros(12, dtype=np.int64)
 
-        for start in chunk_starts:
+        for start in chunk_starts if include_noise else []:
             end = min(start + chunk_size, n_realizations)
-            pcs_chunk = stochastic_pcs[start:end] if include_noise else None
-            chunk = self._reconstruct_chunk(
-                noise_model,
-                monthly_prediction,
-                monthly_warming,
-                pcs_chunk,
-                include_noise,
-            )
-            if pr_baseline_np is not None:
-                chunk += pr_baseline_np  # broadcast (lat, lon) -> (chunk, T, lat, lon)
+            chunk = noise_chunk(start, end)
             for m in range(12):
                 idx = np.where(month_of_year == m)[0]
                 sub = chunk[:, idx, :, :]
@@ -2376,6 +2328,7 @@ class MeteorInterface:
                 count_moy[m] += sub.shape[0] * sub.shape[1]
             del chunk
 
+        count_moy = np.maximum(count_moy, 1)
         mean_moy = sum_moy / count_moy[:, None, None]
         var_moy = sumsq_moy / count_moy[:, None, None] - np.square(mean_moy)
         # Numerical safety: variance can go slightly negative from cancellation
@@ -2412,23 +2365,18 @@ class MeteorInterface:
 
         for start in chunk_starts:
             end = min(start + chunk_size, n_realizations)
-            pcs_chunk = stochastic_pcs[start:end] if include_noise else None
-            chunk = self._reconstruct_chunk(
-                noise_model,
-                monthly_prediction,
-                monthly_warming,
-                pcs_chunk,
-                include_noise,
-            )
-            if pr_baseline_np is not None:
-                chunk += pr_baseline_np
-            transformed_chunk = transform_config.apply_seasonal_func(
-                chunk,
-                gaussian_params,
-                target_params,
-                target_dist=transform_config.transform_type,
-            )
-            del chunk
+            if include_noise:
+                chunk = noise_chunk(start, end)
+                transformed_chunk = transform_config.apply_seasonal_func(
+                    chunk,
+                    gaussian_params,
+                    target_params,
+                    target_dist=transform_config.transform_type,
+                )
+                del chunk
+                transformed_chunk *= scaling
+            else:
+                transformed_chunk = scaling[np.newaxis]
 
             for key, s_idx, e_idx, reduce_time in slice_specs:
                 sliced = transformed_chunk[:, s_idx:e_idx, :, :]
@@ -2574,6 +2522,10 @@ class MeteorInterface:
         Annual noise averages to approximately zero so the forced response is the
         appropriate input for annual-mean crop yield calculations.
 
+        METEOR's change since 1980-2010 is applied to the observed (AgMERRA)
+        climate of those years, added for T and as a ratio for P, so the ESM's
+        own bias does not reach the crop emulator.
+
         Parameters
         ----------
         scenario : str or dict
@@ -2606,10 +2558,19 @@ class MeteorInterface:
         -------
         dict
             ``{crop_name: {agg_key: np.ndarray of shape (n_years,)}}``
-            Yield in t dry matter / ha / yr.
+            Yield in t dry matter / ha / yr. Global and regional values are
+            means over the land where the crop is grown (rainfed harvested area,
+            MIRCA2000) and simulated by the crop model; NaN if there is none.
         """
         # pylint: disable=too-many-locals,too-many-branches,import-outside-toplevel
-        from .impacts.ggcm.baseline import load_agmerra_baseline
+        from .impacts.ggcm.baseline import (
+            BASELINE_YEARS,
+            GGCM_LAT,
+            GGCM_LON,
+            load_agmerra_baseline,
+            load_crop_area,
+            regrid_to_ggcm,
+        )
         from .impacts.ggcm.coefficients import get_yields, load_coefficients
         from .impacts.ggcm.downloader import GgcmDownloader
 
@@ -2642,6 +2603,13 @@ class MeteorInterface:
         resolved_scm = _resolve_scm_options(
             em_data, conc_data, start_year, end_year, scm_options
         )
+        # The changes are relative to these years, so the run has to cover them
+        if resolved_scm["nystart"] > BASELINE_YEARS[0]:
+            raise ValueError(
+                f"Crop yields need a run starting in {BASELINE_YEARS[0]} or earlier, "
+                f"got nystart={resolved_scm['nystart']}"
+            )
+        resolved_scm["nyend"] = max(resolved_scm["nyend"], BASELINE_YEARS[1])
 
         # --- Ensure coefficient files are present (downloads if missing) ---
         ggcm_dir = self.cache_handler.get_subdir("ggcm")
@@ -2650,10 +2618,6 @@ class MeteorInterface:
 
         # --- AgMERRA baseline bundled with the package ---
         temp_baseline, precip_baseline = load_agmerra_baseline()  # (360, 720)
-
-        # GGCM 0.5-degree target grid
-        lat_ggcm = np.arange(89.75, -90.0, -0.5)  # 360 values
-        lon_ggcm = np.arange(-179.75, 180.0, 0.5)  # 720 values
 
         # CO2 per year (ppm) from concentration data
         co2_series = conc_data["CO2"]
@@ -2670,6 +2634,11 @@ class MeteorInterface:
         _validate_prediction_years(annual_tas, resolved_scm)
         _validate_prediction_years(annual_pr, resolved_scm)
 
+        # Forced mean of the baseline years on the crop grid
+        baseline_slice = slice(*(str(year) for year in BASELINE_YEARS))
+        tas_reference = regrid_to_ggcm(annual_tas.sel(time=baseline_slice).mean("time"))
+        pr_reference = regrid_to_ggcm(annual_pr.sel(time=baseline_slice).mean("time"))
+
         # 'time' dimension contains datetime64 values; filter to requested year range
         time_mask = (annual_tas.time.dt.year >= start_year) & (
             annual_tas.time.dt.year <= end_year
@@ -2678,49 +2647,18 @@ class MeteorInterface:
         annual_pr = annual_pr.sel(time=time_mask)
         years = [int(y) for y in annual_tas.time.dt.year.values]
 
-        # --- piControl climatological gridded mean ---
-        # Used to reconstruct absolute T and P from pattern scaling anomalies.
-        if verbose:  # pragma: no cover
-            print(
-                "      → Loading piControl baseline for absolute T/P reconstruction..."
-            )
-        picontrol = self.data_getter.make_meteor_training_data(
+        # --- piControl mean precipitation, to turn its anomalies into a ratio ---
+        picontrol_pr = self.data_getter.make_meteor_training_data(
             self._control_experiment, self.model, monthly=True
-        )
-        # The data getter adds an 'ens' dim AND a 'month' dim; we need to
-        # average over ALL non-spatial dimensions to get a pure (lat, lon) field.
+        )["pr"]
         spatial_dims = {"lat", "lon", "latitude", "longitude"}
-        non_spatial_dims_tas = [
-            d for d in picontrol["tas"].dims if d not in spatial_dims
-        ]
-        non_spatial_dims_pr = [d for d in picontrol["pr"].dims if d not in spatial_dims]
-        picontrol_tas_mean = picontrol["tas"].mean(non_spatial_dims_tas)  # (lat, lon) K
-        picontrol_pr_mean = picontrol["pr"].mean(
-            non_spatial_dims_pr
-        )  # (lat, lon) kg m-2 s-1
+        picontrol_pr = regrid_to_ggcm(
+            picontrol_pr.mean([d for d in picontrol_pr.dims if d not in spatial_dims])
+        )
 
-        # --- Detect lat/lon coordinate names in pattern scaling output ---
-        def _find_coord(da, candidates):
-            return next((c for c in da.coords if c.lower() in candidates), None)
-
-        lat_n = _find_coord(annual_tas, ("lat", "latitude"))
-        lon_n = _find_coord(annual_tas, ("lon", "longitude"))
-        if lat_n is None or lon_n is None:
-            raise ValueError(
-                "Cannot find lat/lon coordinates in pattern scaling output. "
-                f"Available coords: {list(annual_tas.coords)}"
-            )
-
-        lat_n_pc = _find_coord(picontrol_tas_mean, ("lat", "latitude"))
-        lon_n_pc = _find_coord(picontrol_tas_mean, ("lon", "longitude"))
-
-        # --- Regrid piControl means to 0.5-degree grid (done once) ---
-        picontrol_tas_ggcm = picontrol_tas_mean.interp(
-            {lat_n_pc: lat_ggcm, lon_n_pc: lon_ggcm}, method="linear"
-        ).values  # (360, 720) K
-        picontrol_pr_ggcm = picontrol_pr_mean.interp(
-            {lat_n_pc: lat_ggcm, lon_n_pc: lon_ggcm}, method="linear"
-        ).values  # (360, 720) kg m-2 s-1
+        def _pr_mmyr(anomaly):
+            # Same 1 mm/yr floor as the AgMERRA baseline
+            return np.maximum((anomaly + picontrol_pr) * 86400.0 * 365.25, 1.0)
 
         # --- Load coefficient tensors ---
         coefficients_by_crop = {
@@ -2730,30 +2668,30 @@ class MeteorInterface:
             for crop in crops
         }
 
+        # Average over the crop's harvested area. Cells the crop model did not
+        # simulate have no coefficients, and would count as a yield of zero.
+        crop_weights = {}
+        for crop, coefficients in coefficients_by_crop.items():
+            simulated = np.isfinite(coefficients).all(0) & coefficients.any(0)
+            crop_weights[crop] = xr.DataArray(
+                np.where(simulated, load_crop_area(crop), 0.0),
+                coords={"lat": GGCM_LAT, "lon": GGCM_LON},
+                dims=["lat", "lon"],
+            )
+
         # --- Initialise output containers ---
         crop_results = {crop: {key: [] for key in agg_keys} for crop in crops}
 
         # --- Year loop ---
         for i, year in enumerate(years):
-            # Pattern scaling annual anomalies on native CMIP6 grid
-            tas_anom = annual_tas.isel(time=i)  # (lat, lon) K anomaly
-            pr_anom = annual_pr.isel(time=i)  # (lat, lon) kg m-2 s-1 anomaly
+            tas_change = regrid_to_ggcm(annual_tas.isel(time=i)) - tas_reference
+            pr_ratio = _pr_mmyr(regrid_to_ggcm(annual_pr.isel(time=i))) / _pr_mmyr(
+                pr_reference
+            )
 
-            # Regrid anomalies to 0.5-degree grid
-            tas_anom_ggcm = tas_anom.interp(
-                {lat_n: lat_ggcm, lon_n: lon_ggcm}, method="linear"
-            ).values
-            pr_anom_ggcm = pr_anom.interp(
-                {lat_n: lat_ggcm, lon_n: lon_ggcm}, method="linear"
-            ).values
-
-            # Absolute values
-            tas_celsius = (tas_anom_ggcm + picontrol_tas_ggcm) - 273.15  # °C
-            pr_mmyr = (pr_anom_ggcm + picontrol_pr_ggcm) * 86400.0 * 365.25  # mm/yr
-
-            # Fill NaN (coastal/polar interpolation gaps) with climatological reference
-            tas_celsius = np.where(np.isfinite(tas_celsius), tas_celsius, temp_baseline)
-            pr_mmyr = np.where(np.isfinite(pr_mmyr), pr_mmyr, precip_baseline)
+            # No change in cells poleward of the ESM grid
+            tas_celsius = temp_baseline + np.nan_to_num(tas_change, nan=0.0)
+            pr_mmyr = precip_baseline * np.nan_to_num(pr_ratio, nan=1.0)
 
             # CO2 for this year
             co2_ppm = float(
@@ -2775,20 +2713,25 @@ class MeteorInterface:
                 # Wrap as xr.DataArray for METEOR's spatial aggregation utilities
                 yield_da = xr.DataArray(
                     yield_arr,
-                    coords={"lat": lat_ggcm, "lon": lon_ggcm},
+                    coords={"lat": GGCM_LAT, "lon": GGCM_LON},
                     dims=["lat", "lon"],
                 )
 
+                weights = crop_weights[crop]
+                cropland = yield_da.where(weights > 0, 0.0)
+
                 for key in agg_keys:
                     if key == "global":
-                        val = float(global_mean(yield_da).values)
+                        val = float(global_mean(cropland, weights=weights).values)
                     elif key.startswith("regional:custom:"):
                         region_name = key.split(":")[2]
                         if custom_regions and region_name in custom_regions:
                             bbox = custom_regions[region_name]
-                            mask = create_region_mask(yield_da, bbox=bbox)
+                            mask = create_region_mask(cropland, bbox=bbox)
                             val = float(
-                                yield_da.where(mask).mean(["lat", "lon"]).values
+                                regional_mean(
+                                    cropland, region_mask=mask, weights=weights
+                                ).values
                             )
                         else:
                             raise ValueError(
@@ -2796,7 +2739,9 @@ class MeteorInterface:
                             )
                     elif key.startswith("regional:"):
                         region = key.split(":")[1]
-                        val = float(regional_mean(yield_da, region).values)
+                        val = float(
+                            regional_mean(cropland, region, weights=weights).values
+                        )
                     elif key.startswith("point:"):
                         lat_p, lon_p = map(float, key.split(":")[1].split(","))
                         val = float(extract_point(yield_da, lat_p, lon_p).values)

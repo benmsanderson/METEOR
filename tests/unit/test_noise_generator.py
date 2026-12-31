@@ -801,3 +801,32 @@ def test_validate_cache_skips_new_checks_by_default(tmp_path):
     assert info["found"]["weight_eofs"] is False
     assert info["expected"]["use_exog"] is None
     assert info["expected"]["weight_eofs"] is None
+
+
+def test_a_tiny_driver_keeps_its_seasonal_terms(tmp_path):
+    """Global-mean pr drives pr's fit and is ~1e-6; its terms must survive."""
+    time = np.arange(600)
+    driver = np.linspace(0, 1e-6, 600)
+    signal = driver * (1 + 3 * np.cos(2 * np.pi * time / 12))
+    noise = 1e-7 * np.random.default_rng(0).standard_normal((600, 4, 6, 1))
+    coords = {
+        "month": time,
+        "lat": np.linspace(-60, 60, 4),
+        "lon": np.arange(0, 360, 60.0),
+        "ens": [0],
+    }
+    ds = xr.Dataset(
+        {"pr": (tuple(coords), signal[:, None, None, None] + noise)}, coords=coords
+    )
+    model = MeteorNoiseGenerator(n_modes=3)
+    model.fit(ds, "pr", custom_global_temp=driver)
+    np.testing.assert_allclose(model.seasonal_coef[:, 0].mean(), 1, atol=0.05)
+    np.testing.assert_allclose(model.seasonal_coef[:, 5].mean(), 3, atol=0.05)
+
+    # A model saved with terms missing is retrained, not reused
+    path = str(tmp_path / "pr.pkl")
+    model.save_model(path)
+    assert noise_generator.validate_noise_model_cache(path, "pr", 3)[0]
+    model.seasonal_model.rank_ = 5
+    model.save_model(path)
+    assert not noise_generator.validate_noise_model_cache(path, "pr", 3)[0]

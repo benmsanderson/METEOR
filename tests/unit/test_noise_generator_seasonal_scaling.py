@@ -51,7 +51,9 @@ def _fit(seasonal_scaling, n_modes=N_SPACE, **fit_kwargs):
     model = MeteorNoiseGenerator(
         n_modes=n_modes, lag_order=1, seasonal_scaling=seasonal_scaling
     )
-    model.fit(ds, "tas", custom_global_temp=np.zeros(ds.sizes["month"]), **fit_kwargs)
+    # Some warming, or the seasonal fit has empty columns and is not cacheable
+    warming = np.linspace(0, 1, ds.sizes["month"])
+    model.fit(ds, "tas", custom_global_temp=warming, **fit_kwargs)
     return model
 
 

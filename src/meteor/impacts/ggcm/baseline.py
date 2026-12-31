@@ -13,6 +13,13 @@ import importlib.resources
 import numpy as np
 import xarray as xr
 
+# Years averaged in the bundled AgMERRA climatology (inclusive)
+BASELINE_YEARS = (1980, 2010)
+
+# GGCMI 0.5-degree grid
+GGCM_LAT = np.arange(89.75, -90.0, -0.5)  # 360 values
+GGCM_LON = np.arange(-179.75, 180.0, 0.5)  # 720 values
+
 
 def load_agmerra_baseline():
     """Load the bundled AgMERRA 1980-2010 climatological means.
@@ -54,3 +61,73 @@ def load_agmerra_baseline():
     precip_baseline[precip_baseline < 1] = 1.0
 
     return temp_baseline, precip_baseline
+
+
+def load_crop_area(crop):
+    """Load the bundled rainfed harvested area of a crop (MIRCA2000, around 2000).
+
+    Rainfed, because the emulator's yields are. MIRCA2000 has one wheat class;
+    the file splits it into winter and spring wheat with GGCMI's own rule (see
+    the file's attributes).
+
+    Parameters
+    ----------
+    crop : str
+        Crop name as in the GGCMI catalog, e.g. ``'maize'``.
+
+    Returns
+    -------
+    np.ndarray, shape (360, 720)
+        Harvested area in hectares, on the same grid as the AgMERRA baseline.
+    """
+    path = importlib.resources.files("meteor.impacts.ggcm.data") / (
+        "mirca2000-rainfed-harvested-area-05deg.nc4"
+    )
+    with importlib.resources.as_file(path) as file, xr.open_dataset(file) as ds:
+        return ds[crop].values.astype(np.float64)
+
+
+def regrid_to_ggcm(field):
+    """Interpolate a (lat, lon) field bilinearly to the GGCMI 0.5-degree grid.
+
+    Longitudes may run 0..360 or -180..180. Cells poleward of the source grid
+    are NaN.
+
+    Parameters
+    ----------
+    field : xr.DataArray
+        Field with 1-D ``lat``/``lon`` (or ``latitude``/``longitude``) coordinates.
+
+    Returns
+    -------
+    np.ndarray, shape (360, 720)
+    """
+
+    def _find_coord(names):
+        return next((c for c in field.coords if str(c).lower() in names), None)
+
+    lat = _find_coord(("lat", "latitude"))
+    lon = _find_coord(("lon", "longitude"))
+    if lat is None or lon is None:
+        raise ValueError(
+            "Cannot find lat/lon coordinates for the crop grid. "
+            f"Available coords: {list(field.coords)}"
+        )
+
+    field = field.assign_coords({lon: (field[lon] + 180.0) % 360.0 - 180.0}).sortby(lon)
+    # Repeat the end columns so that cells next to the date line have neighbours
+    west = field.isel({lon: [-1]})
+    east = field.isel({lon: [0]})
+    field = xr.concat(
+        [
+            west.assign_coords({lon: west[lon] - 360.0}),
+            field,
+            east.assign_coords({lon: east[lon] + 360.0}),
+        ],
+        dim=lon,
+    )
+    return (
+        field.interp({lat: GGCM_LAT, lon: GGCM_LON}, method="linear")
+        .transpose(lat, lon)
+        .values
+    )

@@ -2211,12 +2211,6 @@ class MeteorInterface:
         }
         del forced, forced_training, reference, ssp_data
 
-        def noise_chunk(start, end):
-            """Variability alone, shape (end - start, n_time, n_lat, n_lon)."""
-            # pylint: disable-next=protected-access
-            chunk = stochastic_pcs[start:end] @ noise_model._physical_components()
-            return chunk.reshape(end - start, n_time, n_lat, n_lon)
-
         # Determine chunk offsets.
         chunk_starts = list(range(0, n_realizations, chunk_size))
         month_of_year = np.arange(n_time) % 12  # (T,)
@@ -2233,7 +2227,8 @@ class MeteorInterface:
 
         for start in chunk_starts if include_noise else []:
             end = min(start + chunk_size, n_realizations)
-            chunk = noise_chunk(start, end)
+            chunk = noise_model.reconstruct_anomalies(stochastic_pcs[start:end])
+            chunk = chunk.reshape(end - start, n_time, n_lat, n_lon)
             for m in range(12):
                 idx = np.where(month_of_year == m)[0]
                 sub = chunk[:, idx, :, :]
@@ -2280,7 +2275,8 @@ class MeteorInterface:
         for start in chunk_starts:
             end = min(start + chunk_size, n_realizations)
             if include_noise:
-                chunk = noise_chunk(start, end)
+                chunk = noise_model.reconstruct_anomalies(stochastic_pcs[start:end])
+                chunk = chunk.reshape(end - start, n_time, n_lat, n_lon)
                 transformed_chunk = transform_config.apply_seasonal_func(
                     chunk,
                     gaussian_params,
@@ -2481,6 +2477,7 @@ class MeteorInterface:
             BASELINE_YEARS,
             GGCM_LAT,
             GGCM_LON,
+            annual_precip_mm,
             load_agmerra_baseline,
             load_crop_area,
             regrid_to_ggcm,
@@ -2569,10 +2566,7 @@ class MeteorInterface:
         picontrol_pr = regrid_to_ggcm(
             picontrol_pr.mean([d for d in picontrol_pr.dims if d not in spatial_dims])
         )
-
-        def _pr_mmyr(anomaly):
-            # Same 1 mm/yr floor as the AgMERRA baseline
-            return np.maximum((anomaly + picontrol_pr) * 86400.0 * 365.25, 1.0)
+        pr_reference_mm = annual_precip_mm(pr_reference, picontrol_pr)
 
         # --- Load coefficient tensors ---
         coefficients_by_crop = {
@@ -2599,8 +2593,9 @@ class MeteorInterface:
         # --- Year loop ---
         for i, year in enumerate(years):
             tas_change = regrid_to_ggcm(annual_tas.isel(time=i)) - tas_reference
-            pr_ratio = _pr_mmyr(regrid_to_ggcm(annual_pr.isel(time=i))) / _pr_mmyr(
-                pr_reference
+            pr_ratio = (
+                annual_precip_mm(regrid_to_ggcm(annual_pr.isel(time=i)), picontrol_pr)
+                / pr_reference_mm
             )
 
             # No change in cells poleward of the ESM grid

@@ -768,6 +768,13 @@ class MeteorNoiseGenerator:
             place,
         )
 
+    @property
+    def n_pcs(self):
+        """Number of PCs per realization: a coupling adds the parent's modes."""
+        if self.coupling_parent is None:
+            return self.n_modes
+        return self.n_modes + len(self.coupling_components)
+
     def _components_by_month(self):
         """
         Physical components (n_modes, n_space), or (12, n_modes, n_space).
@@ -1381,6 +1388,7 @@ class MeteorNoiseGenerator:
         stochastic_pcs=None,
         return_numpy=False,
         residual_seed=None,
+        residual=True,
     ):
         """
         Generate regional/global mean or point-scale realizations efficiently.
@@ -1425,6 +1433,9 @@ class MeteorNoiseGenerator:
             For a model with ``location_matching``: seed of the random residual.
             Coupled variables must be given the same one. By default drawn from
             NumPy's global state.
+        residual : bool, default True
+            Whether to add that residual. False with zero ``stochastic_pcs``
+            gives the forced part alone.
 
         Returns
         -------
@@ -1548,8 +1559,8 @@ class MeteorNoiseGenerator:
                 # Multiple realizations
                 pcs_to_use = list(stochastic_pcs)
 
-        residual = np.zeros(len(pcs_to_use))
-        if self.location_match is not None and not custom_mask:
+        residuals = np.zeros(len(pcs_to_use))
+        if self.location_match is not None and residual and not custom_mask:
             if residual_seed is None:
                 if self.coupling_parent is not None:
                     raise ValueError(
@@ -1560,16 +1571,16 @@ class MeteorNoiseGenerator:
                 eof_projections, region, lat, lon
             )
             shape = (len(pcs_to_use), n_time)
-            residual = np.zeros(shape)
+            residuals = np.zeros(shape)
             for k, name in enumerate((self.coupling_parent, self.variable_name)):
                 if name is not None:
-                    residual += loadings[time % 12, k] * residual_draws(
+                    residuals += loadings[time % 12, k] * residual_draws(
                         residual_seed, name, place, shape
                     )
 
         # Reconstruct regional means from PCs
         realizations = []
-        for pcs, extra in zip(pcs_to_use, residual):
+        for pcs, extra in zip(pcs_to_use, residuals):
             # Anomaly contribution: PCs @ EOF_projections
             anomaly_mean = project_pcs(pcs, eof_projections) + extra  # (n_time,)
 

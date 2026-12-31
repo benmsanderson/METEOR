@@ -1673,12 +1673,12 @@ class MeteorInterface:
                 # Only the variability goes through the transform. With zero PCs
                 # what is left is the forced part: the pattern plus the seasonal
                 # cycle and how it changes with warming.
-                no_pcs = np.zeros((1, len(monthly_warming), noise_model.n_modes))
-                forced = realize(gen_inputs.pattern, no_pcs)[0]
+                no_pcs = np.zeros((1, len(monthly_warming), noise_model.n_pcs))
+                forced = realize(gen_inputs.pattern, no_pcs, residual=False)[0]
                 target_params, factor, forced_mean = fit_forced_transform(
                     np.squeeze(project(ssp_data).values),
                     forced,
-                    realize(gen_inputs.training_pattern, no_pcs)[0],
+                    realize(gen_inputs.training_pattern, no_pcs, residual=False)[0],
                     transform_config.fit_1d_seasonal_func,
                     transform_config.transform_type,
                 )
@@ -2256,7 +2256,7 @@ class MeteorInterface:
         # Only the variability goes through the transform. With zero PCs what is
         # left is the forced part: the pattern plus the seasonal cycle and how it
         # changes with warming.
-        no_pcs = np.zeros((1, n_time, noise_model.n_modes))
+        no_pcs = np.zeros((1, n_time, noise_model.n_pcs))
         forced = self._reconstruct_chunk(
             noise_model, monthly_prediction, monthly_warming, no_pcs, True
         )[0]
@@ -2299,8 +2299,7 @@ class MeteorInterface:
 
         def noise_chunk(start, end):
             """Variability alone, shape (end - start, n_time, n_lat, n_lon)."""
-            # pylint: disable-next=protected-access
-            chunk = stochastic_pcs[start:end] @ noise_model._physical_components()
+            chunk = noise_model.reconstruct_anomalies(stochastic_pcs[start:end])
             return chunk.reshape(end - start, n_time, n_lat, n_lon)
 
         # Determine chunk offsets.

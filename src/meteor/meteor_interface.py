@@ -2211,12 +2211,6 @@ class MeteorInterface:
         }
         del forced, forced_training, reference, ssp_data
 
-        def noise_chunk(start, end):
-            """Variability alone, shape (end - start, n_time, n_lat, n_lon)."""
-            # pylint: disable-next=protected-access
-            chunk = stochastic_pcs[start:end] @ noise_model._physical_components()
-            return chunk.reshape(end - start, n_time, n_lat, n_lon)
-
         # Determine chunk offsets.
         chunk_starts = list(range(0, n_realizations, chunk_size))
         month_of_year = np.arange(n_time) % 12  # (T,)
@@ -2233,7 +2227,8 @@ class MeteorInterface:
 
         for start in chunk_starts if include_noise else []:
             end = min(start + chunk_size, n_realizations)
-            chunk = noise_chunk(start, end)
+            chunk = noise_model.reconstruct_anomalies(stochastic_pcs[start:end])
+            chunk = chunk.reshape(end - start, n_time, n_lat, n_lon)
             for m in range(12):
                 idx = np.where(month_of_year == m)[0]
                 sub = chunk[:, idx, :, :]
@@ -2280,7 +2275,8 @@ class MeteorInterface:
         for start in chunk_starts:
             end = min(start + chunk_size, n_realizations)
             if include_noise:
-                chunk = noise_chunk(start, end)
+                chunk = noise_model.reconstruct_anomalies(stochastic_pcs[start:end])
+                chunk = chunk.reshape(end - start, n_time, n_lat, n_lon)
                 transformed_chunk = transform_config.apply_seasonal_func(
                     chunk,
                     gaussian_params,
